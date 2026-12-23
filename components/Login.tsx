@@ -1,16 +1,20 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { isStandalone } from '../services/install';
 import { auth, googleProvider } from '../services/firebase';
 
 const Login: React.FC = () => {
+  const [notFinished, setNotFinished] = useState(false);
+
   const handleLogin = async () => {
+    setNotFinished(false);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       const code = (error as { code?: string }).code || '';
-      // Closing the Google window is a choice, not a failure.
-      if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(code)) return;
+      if (code === 'auth/cancelled-popup-request') return; // a second tap opened a newer window
+      // Usually a choice, but phones also report it when the login got lost.
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/user-cancelled') { setNotFinished(true); return; }
       console.error('Login failed', error);
       if (code === 'auth/popup-blocked') alert('瀏覽器擋咗登入視窗。請允許彈出視窗，再試一次。');
       else if (code === 'auth/network-request-failed') alert('連唔到網絡，請檢查後再試。');
@@ -36,6 +40,7 @@ const Login: React.FC = () => {
           <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" className="w-6 h-6 group-hover:scale-110 transition-transform" />
           使用 Google 帳號登入
         </button>
+        {notFinished && <p role="status" className="text-sm font-bold text-slate-600">登入未完成，撳多次就得。</p>}
       </div>
     </div>
   );

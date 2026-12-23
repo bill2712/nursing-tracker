@@ -1072,7 +1072,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState, onNavigate }) => {
                               </div>
                               <div className="flex items-center justify-center space-x-2">
                                 <input 
-                                  type="number" 
+                                  type="number" inputMode="numeric"
                                   placeholder="10" 
                                   id="manual-sleep-duration-input"
                                   className="w-24 p-2 border border-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:text-white rounded-lg text-center font-mono text-lg"
