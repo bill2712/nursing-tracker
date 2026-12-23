@@ -34,11 +34,22 @@ export const installViewportTracking = () => {
     if (!frame) frame = window.requestAnimationFrame(apply);
   };
 
+  // iPhone scrolls the page up for the keyboard and sometimes leaves it there
+  // afterwards, with the header cut off and a gap under the menu. The app itself
+  // never scrolls the page, only its parts.
+  const settle = () => window.setTimeout(() => {
+    if (document.activeElement?.matches(FIELD_SELECTOR)) return;
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+    schedule();
+  }, 300);
+
+  document.addEventListener('focusout', settle);
   viewport.addEventListener('resize', schedule);
   viewport.addEventListener('scroll', schedule);
   apply();
 
   return () => {
+    document.removeEventListener('focusout', settle);
     viewport.removeEventListener('resize', schedule);
     viewport.removeEventListener('scroll', schedule);
     if (frame) window.cancelAnimationFrame(frame);

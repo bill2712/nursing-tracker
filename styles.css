@@ -151,9 +151,11 @@
     transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
   }
 
-  .action-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 16px 34px rgb(47 55 85 / 12%);
+  @media (hover: hover) {
+    .action-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 16px 34px rgb(47 55 85 / 12%);
+    }
   }
 
   .action-card:active {
@@ -232,9 +234,11 @@
     transition: transform 160ms ease, filter 160ms ease, box-shadow 160ms ease;
   }
 
-  .primary-action:hover {
-    filter: saturate(112%) brightness(1.02);
-    transform: translateY(-1px);
+  @media (hover: hover) {
+    .primary-action:hover {
+      filter: saturate(112%) brightness(1.02);
+      transform: translateY(-1px);
+    }
   }
 
   .primary-action:active {
@@ -322,8 +326,10 @@
     box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
   }
 
-  .log-row:hover {
-    border-color: rgb(236 72 153 / 25%);
+  @media (hover: hover) {
+    .log-row:hover {
+      border-color: rgb(236 72 153 / 25%);
+    }
   }
 
   .history-day {
@@ -509,10 +515,35 @@
 /* iPhone zooms the whole page in when a field under 16px gets focus, which
    pushes buttons off screen. Keep small fields at 16px on touch screens. */
 @media (pointer: coarse) {
+  /* Fields without a size of their own take over the small text around them. */
+  :where(.app-shell) input,
+  :where(.app-shell) textarea,
+  :where(.app-shell) select {
+    font-size: 16px;
+  }
+
   .app-shell :is(input, textarea, select):is(.text-xs, .text-sm) {
     font-size: 16px;
   }
 }
+
+/* Only iPhone and iPad: their date fields ignore the width they are given,
+   centre the text, and collapse when empty. */
+@supports (-webkit-touch-callout: none) {
+  .app-shell input:is([type="date"], [type="datetime-local"]) {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .app-shell input::-webkit-date-and-time-value {
+    min-height: 1.5em;
+    text-align: start;
+  }
+}
+
+.dark-page body { background: #0b1020; }
 
 .app-shell button:not(:disabled) {
   touch-action: manipulation;

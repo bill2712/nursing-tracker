@@ -8,6 +8,7 @@ import {
   persistentMultipleTabManager
 } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
+import { isWebKit } from "./browser";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -26,6 +27,11 @@ const app = initializeApp(firebaseConfig);
 let db: Firestore;
 try {
   db = initializeFirestore(app, {
+    // Since version 26.4, Safari's engine can hold back streamed data for 30
+    // seconds, so the app sat on "loading" and missed the other phone's logs.
+    // Long polling ends each answer instead, which Safari passes on at once.
+    // https://github.com/firebase/firebase-js-sdk/issues/9789
+    ...(isWebKit(navigator.userAgent) ? { experimentalForceLongPolling: true } : {}),
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
   });
 } catch {

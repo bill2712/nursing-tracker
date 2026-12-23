@@ -21,7 +21,7 @@ export const InstallCard: React.FC = () => {
             <>
               <p>好似普通 app 咁有圖示、全螢幕開，亦係 iPhone 收通知嘅條件。</p>
               <ol className="mt-2 list-decimal space-y-1 pl-5">
-                <li>用 Safari 開呢個網頁，撳「分享」掣（方格加向上箭咀）。</li>
+                <li>撳「分享」掣（方格加向上箭咀）。Safari 喺畫面下面，或者喺「⋯」入面；Chrome 喺網址列右邊。</li>
                 <li>向下碌，揀「加入主畫面」，再撳「加入」。</li>
                 <li>由主畫面開，登入多一次 Google。紀錄會自動同步返。</li>
               </ol>

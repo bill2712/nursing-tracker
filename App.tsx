@@ -5,6 +5,7 @@ import { ClockIcon, ListIcon, BarChartIcon, SettingsIcon, HeartIcon, BabyIcon } 
 import { INITIAL_VACCINES, INITIAL_MILESTONES } from './data/healthData';
 import { ToastHost } from './components/Toast';
 import { MODAL_ROOT_ID } from './components/ModalPortal';
+import { watchForFatalSyncErrors } from './services/browser';
 import { startUpdateCheck } from './services/updateCheck';
 import ErrorBoundary from './components/ErrorBoundary';
 import { normalizeTimer } from './services/timer';
@@ -121,6 +122,16 @@ const App: React.FC = () => {
   // frozen on old data without saying so. Show it and let the user reconnect.
   const [syncError, setSyncError] = useState(false);
   const [syncAttempt, setSyncAttempt] = useState(0);
+
+  // Firestore can also stop altogether; only a reload helps then.
+  const [syncDead, setSyncDead] = useState(false);
+  useEffect(() => watchForFatalSyncErrors(() => setSyncDead(true)), []);
+
+  // What shows around the app on a phone: behind the clock and browser bars.
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark-page', appState.darkMode);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', appState.darkMode ? '#0b1020' : '#f8fafc');
+  }, [appState.darkMode]);
 
   // Desktop browsers can show a system notification while this tab is open.
   const latestState = useRef(appState);
@@ -369,7 +380,11 @@ const App: React.FC = () => {
               有新版本，撳此重新載入
             </button>
           )}
-          {syncError ? (
+          {syncDead ? (
+            <button onClick={() => window.location.reload()} className="status-banner status-banner--error shrink-0">
+              同步停咗，新紀錄未必儲存到。撳此重新載入
+            </button>
+          ) : syncError ? (
             <button onClick={() => setSyncAttempt(n => n + 1)} className="status-banner status-banner--error shrink-0">
               同步中斷咗，撳此重新連線
             </button>
