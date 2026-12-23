@@ -1,5 +1,7 @@
 import { addMonths, differenceInCalendarDays, format, startOfDay } from 'date-fns';
 import { ActiveTimer, AppState, GrowthEntry, LogEntry, ReminderConfig, Vaccine } from '../types';
+import { ONE_YEAR_FROM_MONTH } from '../data/oneYearPlan';
+import { ALLERGENS, getForgottenAllergens } from './allergens';
 import { formatTimeAgoAbsolute, getCompletedMonths } from '../utils';
 
 export const DEFAULT_REMINDERS: ReminderConfig = {
@@ -65,13 +67,15 @@ export const getDueReminders = (
   return due;
 };
 
+export type HealthTab = 'growth' | 'vaccines' | 'foods' | 'milestones' | 'visit';
+
 export interface CareAlert {
   id: string;
   icon: string;
   title: string;
   detail: string;
-  view: 'health' | 'checklist';
-  healthTab?: 'growth' | 'vaccines';
+  view: 'health' | 'checklist' | 'one-year';
+  healthTab?: HealthTab;
 }
 
 export const getVaccineDueDate = (birthDate: number, ageMonths: number) => addMonths(birthDate, ageMonths);
@@ -108,7 +112,7 @@ const VACCINE_NOTICE_DAYS = 70; // enough time to book the appointment
 const GROWTH_STALE_DAYS = 45;
 
 export const getCareAlerts = (
-  { babyProfile, health, growth }: Pick<AppState, 'babyProfile' | 'health' | 'growth'>, now: number
+  { babyProfile, health, growth, allergens, logs }: Pick<AppState, 'babyProfile' | 'health' | 'growth' | 'allergens' | 'logs'>, now: number
 ): CareAlert[] => {
   const alerts: CareAlert[] = [];
   const birth = babyProfile.birthDate;
@@ -158,6 +162,31 @@ export const getCareAlerts = (
         detail: '度一次，成長曲線先會準。', view: 'health', healthTab: 'growth'
       });
     }
+  }
+
+  const forgotten = getForgottenAllergens(allergens, logs, now);
+  if (forgotten.length) {
+    alerts.push({
+      id: 'allergen-again', icon: '🥚',
+      title: `一星期冇食過${forgotten.slice(0, 3).map(item => item.name).join('、')}${forgotten.length > 3 ? '等' : ''}`,
+      detail: '試過冇事嘅致敏食物，每星期食幾次好啲。', view: 'health', healthTab: 'foods'
+    });
+  }
+  const untried = ALLERGENS.filter(item => !allergens[item.id]);
+  if (age >= 6 && age < 24 && untried.length) {
+    alerts.push({
+      id: 'allergen-new', icon: '🥜',
+      title: `有 ${untried.length} 種致敏食物未剔做試過`,
+      detail: '撳入去睇點樣試；食過嘅可以由紀錄搵返。', view: 'health', healthTab: 'foods'
+    });
+  }
+
+  if (age >= ONE_YEAR_FROM_MONTH && age < 13) {
+    alerts.push({
+      id: 'one-year-plan', icon: '🎂',
+      title: age < 12 ? '就快 1 歲：睇下要準備咩' : '1 歲喇：睇下要轉咩',
+      detail: '奶、杯、家常飯、睇牙醫，一張清單跟住做。', view: 'one-year'
+    });
   }
   return alerts;
 };

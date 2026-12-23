@@ -96,6 +96,19 @@ export interface MonthChecklistData {
   careTasks: ChecklistItem[];
 }
 
+// A common allergen the baby has tried.
+export interface AllergenEntry {
+  firstOn: number; // timestamp
+  reaction?: string;
+}
+
+// The family's own reminder service (folder reminder-worker). An empty url means
+// disconnected; the key is kept so the same service can be connected again.
+export interface PushServer {
+  url: string;
+  key: string;
+}
+
 export interface AppState {
   logs: LogEntry[];
   activeTimer: ActiveTimer | null;
@@ -108,6 +121,9 @@ export interface AppState {
     milestones: Milestone[];
   };
   completedChecklistItems: string[];
+  allergens: Record<string, AllergenEntry>;
+  visitQuestions: string; // to ask at the next check-up
+  push: PushServer | null;
   // False until the first data arrives. Saving lists before then would write
   // the built-in defaults over what is stored.
   logsLoaded: boolean;

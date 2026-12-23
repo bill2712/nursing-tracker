@@ -1,0 +1,13 @@
+{
+  "name": "nurturetrack-reminders",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    // The app's address. Only pages from here can call this service.
+    "APP_ORIGIN": "https://bill2712.github.io"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "FAMILY", "class_name": "Family" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Family"] }]
+}

@@ -1,13 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts';
-import { startOfDay, subDays } from 'date-fns';
+import { startOfDay } from 'date-fns';
 import { AppState } from '../types';
 import { OlderLogsState } from '../services/olderLogs';
 import {
   DayStats, buildDailyStats, formatAverage, getFoodSummary, getInsights, summarizePeriod
 } from '../services/stats';
+import { useLogRange } from '../services/useLogRange';
 import { getCompletedMonths } from '../utils';
 import { CHART_COLORS } from './chartTheme';
 import RhythmChart from './RhythmChart';
@@ -43,18 +44,9 @@ const formatGap = (minutes: number) => {
 
 const Analysis: React.FC<AnalysisProps> = ({ appState, older, onLoadOlder }) => {
   const [range, setRange] = useState(loadRange);
-  const [loadFailed, setLoadFailed] = useState(false);
   const now = Date.now();
   const todayStart = startOfDay(now).getTime();
-  const rangeStart = startOfDay(subDays(todayStart, range - 1)).getTime();
-  const missingOlder = older.hasMore && rangeStart < older.loadedFrom;
-
-  // Only the last 10 days are kept live; fetch the rest once when it is asked for.
-  const fetchRange = () => {
-    setLoadFailed(false);
-    onLoadOlder(rangeStart).catch(error => { console.error(error); setLoadFailed(true); });
-  };
-  useEffect(() => { if (missingOlder && !older.loading) fetchRange(); }, [range, missingOlder]);
+  const { missing: missingOlder, failed: loadFailed, load: fetchRange } = useLogRange(range, older, onLoadOlder);
 
   const selectRange = (days: number) => {
     setRange(days);

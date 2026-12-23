@@ -1,6 +1,6 @@
-import { arrayRemove, arrayUnion, doc, setDoc, writeBatch } from 'firebase/firestore';
+import { arrayRemove, arrayUnion, deleteField, doc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
-import { BabyProfile, GrowthEntry } from '../types';
+import { AllergenEntry, BabyProfile, GrowthEntry, PushServer } from '../types';
 import { showToast } from '../components/Toast';
 
 // Growth, vaccines, checklist and profile live in one shared document. Firestore
@@ -34,6 +34,17 @@ export const replaceGrowth = (previous: GrowthEntry, next: GrowthEntry) => {
 
 export const setChecklistItem = (id: string, completed: boolean) =>
   saveShared({ completedChecklistItems: completed ? arrayUnion(id) : arrayRemove(id) });
+
+// One allergen at a time, for the same reason. Null = not tried after all.
+export const saveAllergens = (entries: Record<string, AllergenEntry | null>) => saveShared({
+  allergens: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [
+    id, entry ? { firstOn: entry.firstOn, reaction: entry.reaction || deleteField() } : deleteField()
+  ]))
+});
+
+export const saveVisitQuestions = (text: string) => saveShared({ visitQuestions: text });
+
+export const savePushServer = (server: PushServer) => saveShared({ push: server });
 
 // Lists such as vaccines are saved whole, so refuse until the stored copy is here.
 export const requireLoaded = (loaded: boolean): boolean => {

@@ -3,21 +3,26 @@ import { format } from 'date-fns';
 import { AppState, Milestone, Vaccine } from '../types';
 import { CheckIcon } from './Icons';
 import Growth from './Growth';
+import AllergenPanel from './AllergenPanel';
+import VisitSummary from './VisitSummary';
+import { OlderLogsState } from '../services/olderLogs';
 import { requireLoaded, saveShared } from '../services/sharedState';
-import { buildVaccineCalendar, getOpenVaccineGroups, getVaccineDueDate, isVaccineTooLate } from '../services/care';
+import { HealthTab, buildVaccineCalendar, getOpenVaccineGroups, getVaccineDueDate, isVaccineTooLate } from '../services/care';
 import { downloadFile, getCompletedMonths } from '../utils';
 
-type HealthTab = 'growth' | 'vaccines' | 'milestones';
 type HealthItem = Vaccine | Milestone;
 
 interface HealthProps {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
-  initialTab?: 'growth' | 'vaccines';
+  initialTab?: HealthTab;
+  older: OlderLogsState;
+  onLoadOlder: (untilTs?: number) => Promise<void>;
 }
 
 const TABS: { id: HealthTab; label: string }[] = [
-  { id: 'growth', label: '成長' }, { id: 'vaccines', label: '疫苗' }, { id: 'milestones', label: '發展' }
+  { id: 'growth', label: '成長' }, { id: 'vaccines', label: '疫苗' }, { id: 'foods', label: '食物' },
+  { id: 'milestones', label: '發展' }, { id: 'visit', label: '覆診' }
 ];
 
 const CATEGORY_LABELS: Record<Milestone['category'], string> = { motor: '動作', language: '語言', cognitive: '認知', social: '社交' };
@@ -36,7 +41,7 @@ const complete = <T extends HealthItem>(items: T[], id: string): T[] => items.ma
   return { ...rest, completed: false } as T;
 });
 
-const Health: React.FC<HealthProps> = ({ appState, setAppState, initialTab = 'growth' }) => {
+const Health: React.FC<HealthProps> = ({ appState, setAppState, initialTab = 'growth', older, onLoadOlder }) => {
   const [activeTab, setActiveTab] = useState<HealthTab>(initialTab);
   const { health, babyProfile, sharedLoaded } = appState;
   const now = Date.now();
@@ -126,13 +131,13 @@ const Health: React.FC<HealthProps> = ({ appState, setAppState, initialTab = 'gr
 
   return (
     <div className="page-shell h-full flex flex-col">
-      <div className="segmented-control z-10 m-3 mb-0 flex shrink-0 justify-center gap-2 rounded-2xl p-1.5 dark:bg-slate-800">
+      <div className="segmented-control z-10 m-3 mb-0 flex shrink-0 justify-center gap-1 rounded-2xl p-1.5 dark:bg-slate-800">
         {TABS.map(tab => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
             aria-pressed={activeTab === tab.id}
-            className={`min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-black transition-all ${activeTab === tab.id ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200 dark:shadow-none' : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
+            className={`min-h-11 flex-1 whitespace-nowrap rounded-xl px-1 py-2 text-sm font-black transition-all ${activeTab === tab.id ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200 dark:shadow-none' : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'}`}
           >
             {tab.label}
           </button>
@@ -144,7 +149,9 @@ const Health: React.FC<HealthProps> = ({ appState, setAppState, initialTab = 'gr
           <Growth appState={appState} setAppState={setAppState} />
         </div>
       ) : (
-        <div className="mx-auto w-full max-w-md flex-1 space-y-3 overflow-y-auto p-4 pb-24">
+        <div key={activeTab} className="mx-auto w-full max-w-md flex-1 space-y-3 overflow-y-auto p-4 pb-24">
+          {activeTab === 'foods' && <AllergenPanel appState={appState} older={older} onLoadOlder={onLoadOlder} />}
+          {activeTab === 'visit' && <VisitSummary appState={appState} older={older} onLoadOlder={onLoadOlder} />}
           {activeTab === 'vaccines' && next && (
             <section className="ui-card rounded-3xl p-4">
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400">下一次疫苗</p>
@@ -168,7 +175,7 @@ const Health: React.FC<HealthProps> = ({ appState, setAppState, initialTab = 'gr
             </section>
           )}
 
-          {groups.map(([age, items]) => {
+          {(activeTab === 'vaccines' || activeTab === 'milestones') && groups.map(([age, items]) => {
             // Optional doses don't count towards "done".
             const needed = items.filter(item => !('optional' in item && item.optional));
             return (

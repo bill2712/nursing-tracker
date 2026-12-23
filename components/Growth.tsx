@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, GrowthEntry } from '../types';
-import { generateId, kgToLb, lbToKg, cmToIn, inToCm, formatWeight, formatLength, getAgeInMonths, calculatePercentile, getGrowthViewMaxAge, getWhoDatasetKey, interpolateLms, isFutureTime, toLocalInputValue } from '../utils';
+import { generateId, kgToLb, lbToKg, cmToIn, inToCm, formatWeight, formatLength, getAgeInMonths, getGrowthViewMaxAge, getWhoDatasetKey, isFutureTime, toLocalInputValue } from '../utils';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { WHO_STANDARDS } from './WHOStandards';
 import { differenceInCalendarDays, format } from 'date-fns';
+import { GrowthMetric, getPercentileText } from '../services/growth';
 import { addGrowth, removeGrowth, replaceGrowth, saveProfile } from '../services/sharedState';
 import { showToast, vibrate } from './Toast';
 import ModalPortal from './ModalPortal';
@@ -225,22 +226,8 @@ const Growth: React.FC<GrowthProps> = ({ appState }) => {
     return { user: userLine, ref: visibleRef, viewMinAge, viewMaxAge, yTicks };
   }, [sortedGrowth, activeTab, profile, showAll]);
 
-  const getPercentileStr = (age: number, value: number | undefined, tab: 'weight' | 'length' | 'head') => {
-      if (!value) return null;
-      const standards = WHO_STANDARDS;
-      const gender = getWhoDatasetKey(profile.gender);
-      let source;
-      if (tab === 'weight') source = standards.weightForAge[gender];
-      else if (tab === 'length') source = standards.lengthForAge[gender];
-      else source = standards.headCircumferenceForAge[gender];
-      
-      const lms = interpolateLms(source, age);
-      const p = lms && calculatePercentile(value, lms.L, lms.M, lms.S);
-      if (p === null) return null;
-      if (p < 1) return '低過第 1 百分位';
-      if (p > 99) return '高過第 99 百分位';
-      return `第 ${Math.round(p)} 百分位`;
-  };
+  const getPercentileStr = (age: number, value: number | undefined, tab: GrowthMetric) =>
+      getPercentileText(profile.gender, age, value, tab);
 
   // Change since the previous measurement of the same kind.
   const getChange = (entry: GrowthEntry): string | null => {

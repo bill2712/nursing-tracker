@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { AppState } from '../types';
-import { getCareAlerts, getDueReminders } from '../services/care';
+import { HealthTab, getCareAlerts, getDueReminders } from '../services/care';
 import { TrackerSummary, getCompletedMonths } from '../utils';
 import { DEVELOPMENT_DATA } from '../data/developmentData';
 
-export type NavigateToCare = (view: 'health' | 'checklist' | 'settings', tab?: 'growth' | 'vaccines') => void;
+export type NavigateToCare = (view: 'health' | 'checklist' | 'one-year' | 'settings', tab?: HealthTab) => void;
 
 interface Props {
   appState: AppState;
@@ -38,11 +38,11 @@ const ReminderPanel: React.FC<Props> = ({ appState, summary, now, onNavigate }) 
   const [expanded, setExpanded] = useState(false);
   const due = getDueReminders(summary.lastActivities, appState.reminders, now, appState.activeTimer);
 
-  const { babyProfile, health, growth, sharedLoaded } = appState;
+  const { babyProfile, health, growth, allergens, logs, sharedLoaded } = appState;
   const day = new Date(now).toDateString();
   const alerts = useMemo(
-    () => (sharedLoaded ? getCareAlerts({ babyProfile, health, growth }, now) : []),
-    [sharedLoaded, babyProfile, health, growth, day]
+    () => (sharedLoaded ? getCareAlerts({ babyProfile, health, growth, allergens, logs }, now) : []),
+    [sharedLoaded, babyProfile, health, growth, allergens, logs, day]
   ).filter(alert => !(now - (dismissed[alert.id] || 0) < SNOOZE_MS));
   const tip = sharedLoaded ? getDailyTip(getCompletedMonths(babyProfile.birthDate, now), now) : null;
 

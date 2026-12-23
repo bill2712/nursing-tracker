@@ -1,22 +1,29 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { AppState } from '../types';
 import { DEVELOPMENT_DATA } from '../data/developmentData';
+import { ONE_YEAR_FROM_MONTH, ONE_YEAR_PLAN, ONE_YEAR_UNTIL_MONTH } from '../data/oneYearPlan';
 import { setChecklistItem } from '../services/sharedState';
 import { getCompletedMonths } from '../utils';
 
+const chipClass = (selected: boolean) => `snap-start shrink-0 px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${selected
+  ? 'bg-indigo-500 text-white shadow-md shadow-indigo-200 dark:shadow-none'
+  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}`;
+
 interface DevelopmentChecklistProps {
   appState: AppState;
-  setAppState: React.Dispatch<React.SetStateAction<AppState>>;
+  startWithPlan?: boolean;
 }
 
-const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState }) => {
+const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState, startWithPlan = false }) => {
   // Opens at the baby's age; a tapped month wins after that.
   const age = getCompletedMonths(appState.babyProfile.birthDate);
   const currentMonth = [...DEVELOPMENT_DATA].reverse().find(d => d.month <= age)?.month ?? 0;
   const [pickedMonth, setSelectedMonth] = useState<number | null>(null);
-  const selectedMonth = pickedMonth ?? currentMonth;
+  const [showPlan, setShowPlan] = useState(startWithPlan);
+  const planIsNow = age >= ONE_YEAR_FROM_MONTH && age < ONE_YEAR_UNTIL_MONTH;
+  const selectedMonth = showPlan ? null : pickedMonth ?? currentMonth;
   const selectedChip = useRef<HTMLButtonElement>(null);
-  useEffect(() => { selectedChip.current?.scrollIntoView({ inline: 'center', block: 'nearest' }); }, [selectedMonth]);
+  useEffect(() => { selectedChip.current?.scrollIntoView({ inline: 'center', block: 'nearest' }); }, [selectedMonth, showPlan]);
 
   const completedItems = appState.completedChecklistItems || [];
 
@@ -109,18 +116,22 @@ const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState })
         
         <div className="flex overflow-x-auto no-scrollbar gap-2 pb-2 -mx-2 px-2 snap-x">
           {DEVELOPMENT_DATA.map(data => (
+            <React.Fragment key={data.month}>
+            {/* Sits just before the first birthday. */}
+            {data.month === 12 && (
+              <button ref={showPlan ? selectedChip : undefined} aria-pressed={showPlan} onClick={() => setShowPlan(true)} className={chipClass(showPlan)}>
+                1 歲過渡{appState.sharedLoaded && planIsNow ? ' · 而家' : ''}
+              </button>
+            )}
             <button
-              key={data.month}
               ref={selectedMonth === data.month ? selectedChip : undefined}
               aria-pressed={selectedMonth === data.month}
-              onClick={() => setSelectedMonth(data.month)}
-              className={`snap-start shrink-0 px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap
-                ${selectedMonth === data.month 
-                  ? 'bg-indigo-500 text-white shadow-md shadow-indigo-200 dark:shadow-none' 
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}`}
+              onClick={() => { setShowPlan(false); setSelectedMonth(data.month); }}
+              className={chipClass(selectedMonth === data.month)}
             >
               {data.month === 0 ? '初生' : `${data.month}個月`}{appState.sharedLoaded && data.month === currentMonth ? ' · 而家' : ''}
             </button>
+            </React.Fragment>
           ))}
         </div>
       </div>
@@ -128,14 +139,20 @@ const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState })
       <div className="flex-1 overflow-y-auto p-4 pb-24 max-w-md mx-auto w-full">
         {/* Month Summary Card */}
         <div className="rounded-3xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 p-5 text-white shadow-xl shadow-indigo-200/60 dark:shadow-none mb-6">
-          <h2 className="text-xl font-bold mb-2">{currentData.title}</h2>
-          <p className="text-sm opacity-90 leading-relaxed">{currentData.description}</p>
+          <h2 className="text-xl font-bold mb-2">{showPlan ? '1 歲過渡清單' : currentData.title}</h2>
+          <p className="text-sm opacity-90 leading-relaxed">{showPlan ? '由奶同糊仔，慢慢轉做杯同家常飯。唔使一次過做晒，由 9 個月到歲半逐樣嚟。如果有敏感、早產或者體重問題，先問醫生。' : currentData.description}</p>
         </div>
 
         {/* Categories */}
+        {showPlan ? ONE_YEAR_PLAN.map(group => (
+          <React.Fragment key={group.title}>
+            {renderSection(group.title, group.items, group.icon, "bg-rose-50 dark:bg-rose-900/10", "text-rose-800 dark:text-rose-400")}
+          </React.Fragment>
+        )) : <>
         {renderSection("能力與表現", currentData.abilities, "✨", "bg-amber-50 dark:bg-amber-900/10", "text-amber-800 dark:text-amber-500")}
         {renderSection("每日互動與運動", currentData.exercises, "🏃‍♂️", "bg-emerald-50 dark:bg-emerald-900/10", "text-emerald-800 dark:text-emerald-500")}
         {renderSection("照顧指南", currentData.careTasks, "❤️", "bg-rose-50 dark:bg-rose-900/10", "text-rose-800 dark:text-rose-400")}
+        </>}
       </div>
     </div>
   );
