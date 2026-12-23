@@ -2,9 +2,11 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { format, startOfDay, endOfDay } from 'date-fns';
 import { zhHK } from 'date-fns/locale';
 import { AppState, LogEntry, ActivityType } from '../types';
-import { formatDuration, exportToCSV, ExportColumn, generateId, parseMlInput, getDefaultEntryTimes } from '../utils';
+import { formatDuration, exportToCSV, ExportColumn, defaultExportColumns, generateId, parseMlInput, getDefaultEntryTimes, isFutureTime, isPointEvent as isPointEventType, mergeFoods, toLocalInputValue as toLocalISO } from '../utils';
+import { ACTIVITY_LABELS as TYPE_LABELS } from '../constants';
 import { TrashIcon, MilkIcon, BabyIcon, PumpIcon, FoodIcon, ListIcon, CalendarIcon, DropletIcon, ColicIcon } from './Icons';
 import Timeline from './Timeline';
+import FoodInput from './FoodInput';
 
 interface HistoryProps {
   logs: LogEntry[];
@@ -67,33 +69,14 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
   // Export Modal State
   const [showExportModal, setShowExportModal] = useState(false);
   const [logsToExport, setLogsToExport] = useState<LogEntry[]>([]);
-  const [exportColumns, setExportColumns] = useState<ExportColumn[]>([
-    { key: 'id', label: '紀錄 ID', enabled: false, value: (l) => l.id },
-    { key: 'type', label: '活動類型', enabled: true, value: (l) => {
-        const types: Record<string, string> = { feeding: '餵奶', sleep: '沖涼', diaper: '換片', pumping: '擠奶', solids: '副食品', colic: 'Colic', clear_snot: '清鼻涕', clean_mouth: '清潔口腔' };
-        return types[l.type] || l.type;
-    }},
-    { key: 'start', label: '開始時間', enabled: true, value: (l) => format(new Date(l.startTime), 'yyyy-MM-dd HH:mm:ss') },
-    { key: 'end', label: '結束時間', enabled: true, value: (l) => l.endTime ? format(new Date(l.endTime), 'yyyy-MM-dd HH:mm:ss') : '' },
-    { key: 'duration', label: '持續時間 (秒)', enabled: true, value: (l) => (l.durationSeconds || 0).toString() },
-    { key: 'details', label: '詳細內容 (摘要)', enabled: true, value: (l) => {
-        let det = [];
-        if (l.details.amountMl) det.push(`${l.details.amountMl}ml`);
-        if (l.details.diaperState) {
-            const states: Record<string, string> = { wet: '濕', dirty: '髒', mixed: '混合' };
-            det.push(states[l.details.diaperState] || l.details.diaperState);
-        }
-        if (l.details.urineMl) det.push(`尿量 ${l.details.urineMl}ml`);
-        return det.join('; ');
-    }},
-    { key: 'notes', label: '備註', enabled: true, value: (l) => l.details.notes || '' }
-  ]);
+  const [exportColumns, setExportColumns] = useState<ExportColumn[]>(() => defaultExportColumns.map(column => ({ ...column })));
   
   // Edit Form State
   const [editStartTime, setEditStartTime] = useState('');
   const [editEndTime, setEditEndTime] = useState('');
   const [editType, setEditType] = useState<ActivityType>('feeding');
   const [editDetails, setEditDetails] = useState<LogEntry['details']>({});
+  const [editFoodText, setEditFoodText] = useState('');
 
   // Clear delete confirmation state when clicking elsewhere
   useEffect(() => {
@@ -101,11 +84,6 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
     window.addEventListener('click', handleClickOutside);
     return () => window.removeEventListener('click', handleClickOutside);
   }, []);
-
-  const toLocalISO = (timestamp: number) => {
-    const d = new Date(timestamp);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  };
 
   // Keep the row callbacks stable so memoized rows don't re-render on every change.
   const deletingIdRef = useRef(deletingId);
@@ -135,6 +113,7 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
     setEditEndTime(log.endTime ? toLocalISO(log.endTime) : '');
     setEditType(log.type);
     setEditDetails({ ...log.details });
+    setEditFoodText('');
   }, []);
 
   const handleCreateClick = () => {
@@ -154,13 +133,14 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
       setEditEndTime(toLocalISO(endTime));
       setEditType('feeding');
       setEditDetails({});
+      setEditFoodText('');
   };
 
   // Switching to a timed type: if the times can't be saved as they are (no end,
   // or end not after start), give it a default length ending at the shown time.
   const selectEditType = (type: ActivityType) => {
       setEditType(type);
-      const isPoint = type === 'diaper' || type === 'solids';
+      const isPoint = isPointEventType(type);
       if (isPoint) return;
       const start = new Date(editStartTime).getTime();
       const end = editEndTime ? new Date(editEndTime).getTime() : NaN;
@@ -174,16 +154,25 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
   const saveEdit = () => {
     if (!editingLog) return;
     
-    const start = new Date(editStartTime).getTime();
-    const isPointEvent = editType === 'diaper' || editType === 'solids';
-    const end = !isPointEvent && editEndTime ? new Date(editEndTime).getTime() : undefined;
+    const isPointEvent = isPointEventType(editType);
+    // The inputs only hold minutes. If a time wasn't touched keep the original,
+    // otherwise a feed under a minute long could not be saved again.
+    const unchanged = (value: string, original?: number) => original !== undefined && value === toLocalISO(original);
+    const start = unchanged(editStartTime, editingLog.startTime) ? editingLog.startTime : new Date(editStartTime).getTime();
+    const end = isPointEvent || !editEndTime ? undefined
+      : unchanged(editEndTime, editingLog.endTime) ? editingLog.endTime! : new Date(editEndTime).getTime();
+    const timesUnchanged = start === editingLog.startTime && end === editingLog.endTime;
 
     if (!Number.isFinite(start)) {
       alert('請選擇有效時間');
       return;
     }
-    if (!isPointEvent && (!end || end <= start)) {
+    if (!isPointEvent && !timesUnchanged && (!end || end <= start)) {
       alert('結束時間必須遲於開始時間');
+      return;
+    }
+    if (!timesUnchanged && (isFutureTime(start) || (end !== undefined && isFutureTime(end)))) {
+      alert('時間不能遲於現在，請檢查日期同上午／下午');
       return;
     }
     if (editDetails.amountMl !== undefined && (editDetails.amountMl < 0 || editDetails.amountMl > 2000)) {
@@ -195,13 +184,11 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
       return;
     }
     
-    // Recalculate duration if applicable
-    let durationSeconds = editingLog.durationSeconds;
-    if (end) {
-        durationSeconds = Math.floor((end - start) / 1000);
-    } else if (isPointEvent) {
-        durationSeconds = undefined;
-    }
+    // A timer's length leaves out pauses, so only work it out again when the
+    // times were changed.
+    const durationSeconds = isPointEvent ? undefined
+      : timesUnchanged && editingLog.durationSeconds !== undefined ? editingLog.durationSeconds
+      : end ? Math.floor((end - start) / 1000) : undefined;
 
     // Sanitize details based on type to avoid junk data
     const sanitizedDetails: LogEntry['details'] = { ...editDetails };
@@ -218,6 +205,9 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
     if (editType !== 'solids') {
         delete sanitizedDetails.foods;
         delete sanitizedDetails.reaction;
+    } else {
+        sanitizedDetails.foods = mergeFoods(sanitizedDetails.foods, editFoodText);
+        if (!sanitizedDetails.foods.length) delete sanitizedDetails.foods;
     }
     Object.keys(sanitizedDetails).forEach(key => {
         if (sanitizedDetails[key as keyof LogEntry['details']] === undefined) {
@@ -230,7 +220,8 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
         ...baseLog,
         type: editType,
         startTime: start,
-        ...(end ? { endTime: end, durationSeconds } : {}),
+        ...(end ? { endTime: end } : {}),
+        ...(durationSeconds !== undefined ? { durationSeconds } : {}),
         details: sanitizedDetails
     };
     
@@ -290,7 +281,7 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
     <div className="page-shell space-y-4 p-4 pb-24 sm:p-5 sm:pb-24">
       <header className="page-header">
         <div className="min-w-0">
-          <p className="page-eyebrow">Daily journal</p>
+          <p className="page-eyebrow">每日紀錄</p>
           <h1 className="page-title">歷史紀錄</h1>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -322,12 +313,16 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
       {/* View Toggle */}
       <div className="segmented-control flex p-1">
             <button 
+            aria-label="清單"
+            aria-pressed={viewMode === 'list'}
             onClick={() => setViewMode('list')}
             className={`flex-1 py-1.5 flex justify-center items-center rounded-md transition-colors ${viewMode === 'list' ? 'bg-white dark:bg-slate-700 text-pink-600 shadow-sm' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
             >
             <ListIcon className="w-5 h-5" />
             </button>
             <button 
+            aria-label="時間表"
+            aria-pressed={viewMode === 'timeline'}
             onClick={() => setViewMode('timeline')}
             className={`flex-1 py-1.5 flex justify-center items-center rounded-md transition-colors ${viewMode === 'timeline' ? 'bg-white dark:bg-slate-700 text-pink-600 shadow-sm' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
             >
@@ -516,7 +511,7 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
             
             <div className="modal-body p-5 space-y-6 w-full">
                <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex-wrap">
-                  {['feeding', 'sleep', 'diaper', 'solids'].map((t) => (
+                  {(['feeding', 'sleep', 'diaper', 'solids'].includes(editType) ? ['feeding', 'sleep', 'diaper', 'solids'] : ['feeding', 'sleep', 'diaper', 'solids', editType]).map((t) => (
                       <button 
                         key={t}
                         onClick={() => {
@@ -528,13 +523,13 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
                         }}
                         className={`py-2 px-2 text-xs font-bold uppercase rounded-lg transition-all flex-1 ${editType === t ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-white shadow-sm' : 'text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300'}`}
                       >
-                        {t === 'feeding' ? '餵奶' : (t === 'sleep' ? '沖涼' : (t === 'diaper' ? '換片' : '副食品'))}
+                        {TYPE_LABELS[t as ActivityType]}
                       </button>
                   ))}
                </div>
 
                {/* Time Inputs */}
-               {editType === 'diaper' || editType === 'solids' ? (
+               {isPointEventType(editType) ? (
                    <div className="space-y-4">
                        <div className="space-y-1">
                           <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">時間</label>
@@ -785,54 +780,15 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
                             <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-xs font-bold text-slate-400">ml</span>
                           </div>
                         </div>
-                        <div className="space-y-2">
-                             <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">食物</label>
-                             <div className="flex flex-wrap gap-2 mb-2">
-                                {editDetails.foods && editDetails.foods.map((food, i) => (
-                                    <span key={i} className="bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 px-2 py-1 rounded-lg text-xs font-bold flex items-center gap-1">
-                                        {food}
-                                        <button 
-                                            onClick={() => setEditDetails(p => ({ ...p, foods: p.foods?.filter((_, idx) => idx !== i) }))}
-                                            className="hover:text-orange-900 dark:hover:text-orange-100"
-                                        >
-                                            ×
-                                        </button>
-                                    </span>
-                                ))}
-                             </div>
-                             <div className="flex gap-2">
-                                <input
-                                    type="text"
-                                    placeholder="新增食物"
-                                    className="flex-1 p-2 border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg text-sm"
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                            const val = e.currentTarget.value.trim();
-                                            if (val) {
-                                                setEditDetails(p => ({ ...p, foods: [...(p.foods || []), val] }));
-                                                e.currentTarget.value = '';
-                                            }
-                                        }
-                                    }}
-                                />
-                                <button
-                                    onClick={(e) => {
-                                        const input = e.currentTarget.previousElementSibling as HTMLInputElement;
-                                        const val = input.value.trim();
-                                        if (val) {
-                                            setEditDetails(p => ({ ...p, foods: [...(p.foods || []), val] }));
-                                            input.value = '';
-                                        }
-                                    }}
-                                    className="px-3 py-2 bg-orange-500 text-white rounded-lg font-bold text-sm"
-                                >
-                                    新增
-                                </button>
-                             </div>
-                        </div>
+                        <FoodInput
+                          foods={editDetails.foods}
+                          text={editFoodText}
+                          onFoods={foods => setEditDetails(previous => ({ ...previous, foods }))}
+                          onText={setEditFoodText}
+                        />
 
                         <div className="space-y-1">
-                           <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">反應?</label>
+                           <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">有冇反應？</label>
                            <input 
                              type="text"
                              placeholder="如: 紅疹"
@@ -865,7 +821,7 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
                  </div>
                )}
 
-               {editType !== 'feeding' && editType !== 'pumping' && (
+               {(editType !== 'feeding' && editType !== 'pumping' || !!editingLog.details.notes) && (
                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
                     <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1 block">備註</label>
                     <textarea
@@ -893,11 +849,6 @@ const History: React.FC<HistoryProps> = ({ logs, older, onLoadOlder, getAllLogs 
       )}
     </div>
   );
-};
-
-const TYPE_LABELS: Record<string, string> = {
-  feeding: '餵奶', sleep: '沖涼', diaper: '換片', pumping: '擠奶', solids: '副食品',
-  colic: 'Colic', clear_snot: '清鼻涕', clean_mouth: '清潔口腔'
 };
 
 const TYPE_ICON_STYLES: Record<string, string> = {

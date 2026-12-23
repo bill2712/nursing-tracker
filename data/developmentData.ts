@@ -119,7 +119,7 @@ export const DEVELOPMENT_DATA: MonthChecklistData[] = [
     abilities: [
       { id: 'm6-a-1', category: 'ability', title: '無扶持坐穩', description: '不需要靠著東西也能自己坐一陣子（部分寶寶可能要到 7 個月）。' },
       { id: 'm6-a-2', category: 'ability', title: '雙手交替拿物', description: '能把玩具從一手換到另一手。' },
-      { id: 'm6-a-3', category: 'ability', title: '發出輔音', description: '開始發出 "ba-ba", "ma-ma", "da-da" 等重複音节。' },
+      { id: 'm6-a-3', category: 'ability', title: '發出輔音', description: '開始發出 "ba-ba", "ma-ma", "da-da" 等重複音節。' },
       { id: 'm6-a-warn-1', category: 'ability', title: '分離焦慮萌芽', description: '開始認人，看到陌生人可能會哭（陌生人焦慮），照顧者離開視線時會焦躁。' },
       { id: 'm6-a-warn-2', category: 'ability', title: '出牙發脾氣', description: '第一顆乳齒通常在 6-10 個月間長出，出牙前夕會煩躁、半夜醒來、牙肉紅腫、輕微發燒。' }
     ],
@@ -157,14 +157,47 @@ export const DEVELOPMENT_DATA: MonthChecklistData[] = [
       { id: 'm9-c-3', category: 'care', title: '處理危險行為', description: '當他做危險動作時，用堅定平靜的語氣說「不行」，然後帶離現場。' }
     ]
   },
+  // Sources for month 10: CDC "Milestones by 9 months / 1 year" and HealthLink BC files 69c, 69h.
+  {
+    month: 10,
+    title: '第 10–11 個月',
+    description: '準備行、準備講！寶寶周圍爬、扶住企，食嘢亦由糊仔慢慢轉做切碎嘅家常飯菜。以下「1 歲前」嘅項目仲有時間，未識係正常。',
+    abilities: [
+      { id: 'm10-a-1', category: 'ability', title: '自己坐起身', description: '唔使人扶，可以自己由瞓或者趴轉做坐，而且坐得穩。' },
+      { id: 'm10-a-2', category: 'ability', title: '扶住企、扶傢俬行（1 歲前）', description: '捉住梳化或圍欄自己企起身，再打橫行幾步。' },
+      { id: 'm10-a-3', category: 'ability', title: '用拇指同食指執嘢（1 歲前）', description: '可以捏起細細粒嘅食物。' },
+      { id: 'm10-a-4', category: 'ability', title: '搵返收埋咗嘅嘢（1 歲前）', description: '見住你將玩具放喺毛巾下面，會識得揭開搵。' },
+      { id: 'm10-a-5', category: 'ability', title: '揮手 bye-bye、聽得明「唔好」（1 歲前）', description: '聽到「唔好」會停一停；亦可能開始有意思咁叫「爸爸」「媽媽」。' },
+      { id: 'm10-a-warn-1', category: 'ability', title: '怕陌生人、好黏身', description: '見到陌生人會怕，你行開會喊，係呢個年紀常見嘅反應。離開時簡短講聲 bye-bye，唔好偷偷走。' },
+      { id: 'm10-a-warn-2', category: 'ability', title: '幾時要問醫生', description: '如果仲未坐得穩、叫名冇反應、唔會發出「mamama」「bababa」呢類聲音，或者以前識做嘅嘢而家唔識，唔好等，早啲同醫生傾。' }
+    ],
+    exercises: [
+      { id: 'm10-e-1', category: 'exercise', title: '拍手歌同 bye-bye', description: '一齊唱歌拍手，出門時揮手講 bye-bye，等寶寶跟住做。' },
+      { id: 'm10-e-2', category: 'exercise', title: '收埋玩具搵返', description: '用毛巾蓋住玩具，問「去咗邊呀？」，等寶寶自己揭開。' },
+      { id: 'm10-e-3', category: 'exercise', title: '放入、倒出', description: '用杯或盒裝積木，放入去再倒出嚟，練手眼協調。' },
+      { id: 'm10-e-4', category: 'exercise', title: '練企練行', description: '將玩具放喺穩陣嘅梳化上面，引寶寶扶住企同打橫行。唔好用坐入去嗰種學行車（baby walker）。' },
+      { id: 'm10-e-5', category: 'exercise', title: '睇書講名', description: '指住圖畫講名，寶寶指邊樣就講邊樣；寶寶出聲，你就跟住佢嘅聲音回應。' }
+    ],
+    careTasks: [
+      { id: 'm10-c-1', category: 'care', title: '每日 2–3 餐，加 1–2 次小食', description: '慢慢加到 1 歲時 3 餐加 2–3 次小食。食幾多由寶寶話事：擰開頭、合埋口就係飽。' },
+      { id: 'm10-c-2', category: 'care', title: '每日最少兩次含鐵食物', description: '例如碎肉、魚、熟透嘅蛋、豆腐、豆類、加鐵米糊。' },
+      { id: 'm10-c-3', category: 'care', title: '由糊狀轉做有粒、切碎', description: '9 個月或之前就要開始有粒嘅質感，跟住可以試切碎嘅軟飯、麵、肉同蔬菜。' },
+      { id: 'm10-c-4', category: 'care', title: '致敏食物要繼續食', description: '花生、蛋、奶、魚、麥、芝麻等，未試過嘅逐樣試；試過冇事就定期食，有助減低敏感機會。' },
+      { id: 'm10-c-5', category: 'care', title: '預防哽塞；1 歲前唔好食蜜糖', description: '提子、車厘茄切做 4 份；唔好俾原粒果仁、爆谷、提子乾、硬糖。蜜糖（煮熟都唔得）要等到 1 歲之後。' },
+      { id: 'm10-c-6', category: 'care', title: '轉飲全脂牛奶同用開口杯', description: '9–12 個月，如果已經食到多款含鐵食物，可以用開口杯飲全脂（3.25%）牛奶；牛奶每日唔好多過 750ml。轉之前可以問下醫生。' },
+      { id: 'm10-c-7', category: 'care', title: '每日瞓 12–16 個鐘', description: '計埋日間小睡。每晚用同一套流程：沖涼、刷牙、睇書、熄燈。' },
+      { id: 'm10-c-8', category: 'care', title: '預約 1 歲疫苗', description: '12 個月有 MMR、水痘、肺炎球菌同腦膜炎 C 疫苗，可以預先約時間。日期喺「健康」→「疫苗」。' },
+      { id: 'm10-c-9', category: 'care', title: '再檢查一次家居安全', description: '寶寶企得起就掂到枱面：熱水、電線、藥物同清潔劑全部移高鎖好，床板降到最低。' }
+    ]
+  },
   {
     month: 12,
     title: '1 歲大關 (第 12 個月)',
     description: '恭喜！從嬰兒 (Infant) 正式邁入幼兒 (Toddler) 階段。',
     abilities: [
       { id: 'm12-a-1', category: 'ability', title: '獨立行走', description: '有些能放手走幾步，或牽著單手走（15個月內學會行都算正常）。' },
-      { id: 'm12-a-2', category: 'ability', title: '開口説話', description: '能有意義地叫「爸爸」、「媽媽」，並可能會有 1-2 個帶有意思的單字。' },
-      { id: 'm12-a-3', category: 'ability', title: '模仿神人', description: '非常喜歡模仿大人的動作，好似打電話、抹枱等。' },
+      { id: 'm12-a-2', category: 'ability', title: '開口說話', description: '能有意義地叫「爸爸」、「媽媽」，並可能會有 1-2 個帶有意思的單字。' },
+      { id: 'm12-a-3', category: 'ability', title: '模仿大人', description: '非常喜歡模仿大人的動作，好似打電話、抹枱等。' },
       { id: 'm12-a-warn-1', category: 'ability', title: '脾氣硬起來', description: '開始有強烈的自我意識，得不到想要的東西時可能會發脾氣扔東西。' },
       { id: 'm12-a-warn-2', category: 'ability', title: '食慾變差', description: '一歲後生長速度放緩，所需熱量隨之減少，可能會變得揀飲擇食。' }
     ],

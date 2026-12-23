@@ -1,16 +1,20 @@
 import { Vaccine, Milestone } from '../types';
 
+// Follows the BC (Canada) routine schedule: healthlinkbc.ca files 50j, 104a, 12d.
+// Saved ticks are matched by id, so never change or reuse an id.
 export const INITIAL_VACCINES: Omit<Vaccine, 'completed' | 'date' | 'notes'>[] = [
   { id: 'v1', name: '六合一疫苗 Infanrix Hexa (DTaP-HB-IPV-Hib)', ageMonths: 2 },
   { id: 'v2', name: '肺炎球菌結合疫苗 Prevnar 20 (Pneumococcal-C)', ageMonths: 2 },
   { id: 'v2_men', name: '腦膜炎雙球菌C型結合疫苗 Neisvac-C (Meningococcal-C)', ageMonths: 2 },
-  { id: 'v3', name: '輪狀病毒口服疫苗 Rotarix (Rotavirus)', ageMonths: 2 },
+  { id: 'v3', name: '輪狀病毒口服疫苗 Rotarix (Rotavirus)', ageMonths: 2, maxAgeMonths: 5 },
   { id: 'v4', name: '白喉、破傷風、百日咳、小兒麻痺、乙型流感嗜血桿菌及乙型肝炎混合疫苗 (DTaP-HB-IPV-Hib)', ageMonths: 4 },
   { id: 'v5', name: '肺炎球菌結合疫苗 (PCV13)', ageMonths: 4 },
-  { id: 'v6', name: '輪狀病毒疫苗 (Rotavirus)', ageMonths: 4 },
+  { id: 'v6', name: '輪狀病毒疫苗 (Rotavirus)', ageMonths: 4, maxAgeMonths: 8 },
   { id: 'v7', name: '白喉、破傷風、百日咳、小兒麻痺、乙型流感嗜血桿菌及乙型肝炎混合疫苗 (DTaP-HB-IPV-Hib)', ageMonths: 6 },
-  { id: 'v8', name: '輪狀病毒疫苗 (Rotavirus)', ageMonths: 6 },
-  { id: 'v9', name: '麻疹、流行性腮腺炎、德國麻疹及水痘混合疫苗 (MMRV)', ageMonths: 12 },
+  // Rotarix is a 2-dose series, so a third dose only applies to other brands.
+  { id: 'v8', name: '輪狀病毒疫苗第 3 劑（Rotarix 只需 2 劑，毋須再打）', ageMonths: 6, maxAgeMonths: 8, optional: true },
+  { id: 'v_flu', name: '流感疫苗 Influenza（每年 10 月起；首次要 2 劑，相隔 4 星期）', ageMonths: 6, seasonal: true },
+  { id: 'v9', name: '麻疹、流行性腮腺炎、德國麻疹疫苗 (MMR) 及水痘疫苗 (Varicella)', ageMonths: 12 },
   { id: 'v10', name: '肺炎球菌結合疫苗 (PCV13)', ageMonths: 12 },
   { id: 'v11', name: '腦膜炎雙球菌C型結合疫苗 (Men-C)', ageMonths: 12 },
   { id: 'v12', name: '白喉、破傷風、百日咳、小兒麻痺及乙型流感嗜血桿菌混合疫苗 (DTaP-IPV-Hib)', ageMonths: 18 },
