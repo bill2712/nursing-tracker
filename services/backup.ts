@@ -1,8 +1,9 @@
 import { arrayUnion, doc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
-import { AppState, GrowthEntry, LogEntry, Milestone, Vaccine } from '../types';
+import { AllergenEntry, AppState, GrowthEntry, LogEntry, Milestone, Vaccine } from '../types';
 import { normalizeLog } from '../utils';
 import { addOlder } from './olderLogs';
+import { normalizeAllergens } from './allergens';
 import { sharedRef } from './sharedState';
 
 const BATCH_SIZE = 400; // Firestore allows 500 writes per batch
@@ -15,6 +16,8 @@ export const buildBackup = (logs: LogEntry[], state: AppState, now: number = Dat
   growth: state.growth,
   health: state.health,
   completedChecklistItems: state.completedChecklistItems,
+  allergens: state.allergens,
+  visitQuestions: state.visitQuestions,
   logs
 });
 
@@ -25,6 +28,8 @@ export interface ParsedBackup {
   vaccines: Vaccine[];
   milestones: Milestone[];
   checklist: string[];
+  allergens: Record<string, AllergenEntry>;
+  visitQuestions: string;
 }
 
 const asArray = (value: unknown): any[] => (Array.isArray(value) ? value : []);
@@ -49,7 +54,9 @@ export const parseBackup = (text: string): ParsedBackup => {
     growth: asArray(data.growth).filter(g => g && g.id && Number.isFinite(g.date)),
     vaccines: asArray(data.health?.vaccines).filter(v => v?.completed),
     milestones: asArray(data.health?.milestones).filter(m => m?.completed),
-    checklist: asArray(data.completedChecklistItems).filter(id => typeof id === 'string')
+    checklist: asArray(data.completedChecklistItems).filter(id => typeof id === 'string'),
+    allergens: normalizeAllergens(data.allergens),
+    visitQuestions: typeof data.visitQuestions === 'string' ? data.visitQuestions : ''
   };
 };
 
@@ -70,6 +77,8 @@ export interface RestorePlan {
   checklist: string[];
   vaccines: { merged: Vaccine[]; added: number };
   milestones: { merged: Milestone[]; added: number };
+  allergens: Record<string, AllergenEntry>;
+  visitQuestions: string;
   otherCount: number; // everything except logs
 }
 
@@ -82,9 +91,11 @@ export const planRestore = (backup: ParsedBackup, allLogs: LogEntry[], state: Ap
   const checklist = backup.checklist.filter(id => !state.completedChecklistItems.includes(id));
   const vaccines = mergeCompleted(state.health.vaccines, backup.vaccines);
   const milestones = mergeCompleted(state.health.milestones, backup.milestones);
+  const allergens = Object.fromEntries(Object.entries(backup.allergens).filter(([id]) => !state.allergens[id]));
+  const visitQuestions = state.visitQuestions.trim() ? '' : backup.visitQuestions;
   return {
-    logs, growth, checklist, vaccines, milestones,
-    otherCount: growth.length + checklist.length + vaccines.added + milestones.added
+    logs, growth, checklist, vaccines, milestones, allergens, visitQuestions,
+    otherCount: growth.length + checklist.length + vaccines.added + milestones.added + Object.keys(allergens).length + (visitQuestions ? 1 : 0)
   };
 };
 
@@ -102,6 +113,8 @@ export const applyRestore = async (plan: RestorePlan) => {
     batch.set(sharedRef(), {
       ...(plan.growth.length ? { growth: arrayUnion(...plan.growth) } : {}),
       ...(plan.checklist.length ? { completedChecklistItems: arrayUnion(...plan.checklist) } : {}),
+      ...(Object.keys(plan.allergens).length ? { allergens: plan.allergens } : {}),
+      ...(plan.visitQuestions ? { visitQuestions: plan.visitQuestions } : {}),
       ...(plan.vaccines.added || plan.milestones.added
         ? { health: { vaccines: plan.vaccines.merged, milestones: plan.milestones.merged } }
         : {})

@@ -157,6 +157,13 @@ export const getInsights = (stats: DayStats[], ageMonths: number, logs: LogEntry
   return lines;
 };
 
+// The form asks 「有冇反應？」, so people also answer that there was none.
+const NO_REACTION = /^(冇|無|沒有?|冇乜|冇咩)?(反應|事|問題|特別|異常)?$|^(正常|ok(ay)?|good|no(ne|pe)?|nil|n\/a|-+)$/i;
+export const getReaction = (log: LogEntry): string => {
+  const text = log.details.reaction?.trim() || '';
+  return NO_REACTION.test(text.replace(/[。.！!，,\s]+$/, '')) ? '' : text;
+};
+
 export interface FoodSummary { name: string; count: number; lastTime: number; reaction?: string }
 
 export const getFoodSummary = (stats: DayStats[]): FoodSummary[] => {
@@ -166,7 +173,7 @@ export const getFoodSummary = (stats: DayStats[]): FoodSummary[] => {
       const food = foods.get(name) || { name, count: 0, lastTime: 0 };
       food.count++;
       food.lastTime = Math.max(food.lastTime, log.startTime);
-      if (log.details.reaction) food.reaction = log.details.reaction;
+      if (getReaction(log)) food.reaction = getReaction(log);
       foods.set(name, food);
     });
   });

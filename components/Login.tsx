@@ -1,5 +1,6 @@
 import React from 'react';
 import { signInWithPopup } from 'firebase/auth';
+import { isStandalone } from '../services/install';
 import { auth, googleProvider } from '../services/firebase';
 
 const Login: React.FC = () => {
@@ -7,8 +8,13 @@ const Login: React.FC = () => {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      console.error("Login failed", error);
-      alert("Login failed. Please try again.");
+      const code = (error as { code?: string }).code || '';
+      // Closing the Google window is a choice, not a failure.
+      if (['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(code)) return;
+      console.error('Login failed', error);
+      if (code === 'auth/popup-blocked') alert('瀏覽器擋咗登入視窗。請允許彈出視窗，再試一次。');
+      else if (code === 'auth/network-request-failed') alert('連唔到網絡，請檢查後再試。');
+      else alert(`登入唔到，請再試一次。${isStandalone() ? '如果一直唔得，可以用瀏覽器開返呢個網頁登入。' : ''}（${code || '不明原因'}）`);
     }
   };
 

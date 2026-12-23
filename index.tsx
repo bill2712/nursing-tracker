@@ -3,9 +3,11 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import './styles.css';
 import ErrorBoundary from './components/ErrorBoundary';
+import { setUpInstall } from './services/install';
 import { installViewportTracking } from './services/viewport';
 
 installViewportTracking();
+setUpInstall();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

@@ -1,0 +1,17 @@
+{
+  "id": "/nursing-tracker/",
+  "name": "NurtureTrack 寶寶照顧紀錄",
+  "short_name": "NurtureTrack",
+  "description": "即時與家人同步餵奶、換片、副食及成長紀錄。",
+  "lang": "zh-HK",
+  "start_url": "/nursing-tracker/",
+  "scope": "/nursing-tracker/",
+  "display": "standalone",
+  "background_color": "#f7f8fc",
+  "theme_color": "#f7f8fc",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

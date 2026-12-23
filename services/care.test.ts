@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_MILESTONES, INITIAL_VACCINES } from '../data/healthData';
+import { ALLERGENS } from './allergens';
 import { LogEntry, Vaccine } from '../types';
 import {
   DEFAULT_REMINDERS, buildVaccineCalendar, getCareAlerts, getDueReminders, getOpenVaccineGroups, normalizeReminders
@@ -10,10 +11,12 @@ const BIRTH = at('2026-02-20T00:00:00');
 const log = (type: LogEntry['type'], start: string, end?: string): LogEntry => ({ id: type, type, startTime: at(start), ...(end ? { endTime: at(end) } : {}), details: {} });
 const vaccines = (done: (v: Vaccine) => boolean, date = BIRTH): Vaccine[] =>
   INITIAL_VACCINES.map(v => ({ ...v, completed: done(v as Vaccine), ...(done(v as Vaccine) ? { date } : {}) })) as Vaccine[];
+const TRIED = Object.fromEntries(ALLERGENS.map(item => [item.id, { firstOn: BIRTH }]));
 const state = (list: Vaccine[], growthDate = '2026-12-01T00:00:00') => ({
   babyProfile: { name: 'BB', gender: 'boy' as const, birthDate: BIRTH, weightUnit: 'kg' as const, lengthUnit: 'cm' as const },
   health: { vaccines: list, milestones: INITIAL_MILESTONES.map(m => ({ ...m, completed: false })) },
-  growth: [{ id: 'g', date: at(growthDate), weight: 9 }]
+  growth: [{ id: 'g', date: at(growthDate), weight: 9 }],
+  allergens: TRIED, logs: []
 });
 
 describe('reminder settings', () => {

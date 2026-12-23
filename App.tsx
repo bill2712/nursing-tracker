@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { AppState, LogEntry, ActivityType } from './types';
 import Tracker from './components/Tracker';
 import { ClockIcon, ListIcon, BarChartIcon, SettingsIcon, HeartIcon, BabyIcon } from './components/Icons';
@@ -8,7 +8,9 @@ import { MODAL_ROOT_ID } from './components/ModalPortal';
 import { startUpdateCheck } from './services/updateCheck';
 import ErrorBoundary from './components/ErrorBoundary';
 import { normalizeTimer } from './services/timer';
-import { normalizeReminders, getDueReminders } from './services/care';
+import { HealthTab, normalizeReminders, getDueReminders } from './services/care';
+import { normalizeAllergens } from './services/allergens';
+import { getPushFacts, isPushOn, syncPush } from './services/push';
 import { showSystemNotification } from './services/notifications';
 import { getTrackerSummary, normalizeLog } from './utils';
 
@@ -79,7 +81,10 @@ const App: React.FC = () => {
         vaccines: INITIAL_VACCINES.map(v => ({ ...v, completed: false })),
         milestones: INITIAL_MILESTONES.map(m => ({ ...m, completed: false }))
     },
-    completedChecklistItems: []
+    completedChecklistItems: [],
+    allergens: {},
+    visitQuestions: '',
+    push: null
     };
   });
 
@@ -123,12 +128,12 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!appState.reminders.enabled) return;
     const check = () => {
-      const { logs, reminders, activeTimer } = latestState.current;
+      const { logs, reminders, activeTimer, push } = latestState.current;
       const now = Date.now();
       const fresh = getDueReminders(getTrackerSummary(logs, now).lastActivities, reminders, now, activeTimer)
         .filter(item => reminders.lastNotified[item.key] !== item.dueAt);
       if (!fresh.length) return;
-      fresh.forEach(item => showSystemNotification(item.title, item.detail, item.key));
+      if (!isPushOn(push)) fresh.forEach(item => showSystemNotification(item.title, item.detail, item.key));
       setAppState(prev => ({
         ...prev,
         reminders: {
@@ -141,6 +146,30 @@ const App: React.FC = () => {
     const intervalId = window.setInterval(check, 30000);
     return () => window.clearInterval(intervalId);
   }, [appState.reminders.enabled, appState.logsLoaded]);
+
+  // Tell the family's reminder service about new times, so it can also remind
+  // phones where the app is closed. Not from this phone's stored copy: that can
+  // be hours behind what another phone already reported.
+  const [logsSynced, setLogsSynced] = useState(false);
+  const { logs, activeTimer, health, babyProfile, reminders, push, sharedLoaded } = appState;
+  const pushFacts = useMemo(
+    () => (push?.url && logsSynced && sharedLoaded ? getPushFacts({ logs, activeTimer, health, babyProfile }) : null),
+    [push, logsSynced, sharedLoaded, logs, activeTimer, health, babyProfile]
+  );
+  useEffect(() => {
+    if (!pushFacts || !push) return;
+    const send = () => { syncPush(push, pushFacts, reminders).catch(error => console.warn(error)); };
+    const timeoutId = window.setTimeout(send, 1500);
+    // Phones are often put away right after saving, before the timeout; and
+    // coming back is a good moment to repeat what failed.
+    document.addEventListener('visibilitychange', send);
+    window.addEventListener('online', send);
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', send);
+      window.removeEventListener('online', send);
+    };
+  }, [pushFacts, push, reminders]);
 
   // Recent logs come from the live listener; older ones are loaded on demand.
   const recentLogsRef = useRef<LogEntry[]>([]);
@@ -155,10 +184,12 @@ const App: React.FC = () => {
     return mergeLogs(recentLogsRef.current, getOlderState().logs);
   }, []);
 
-  const [healthTab, setHealthTab] = useState<'growth' | 'vaccines'>('growth');
-  const openCareView = (view: 'health' | 'checklist' | 'settings', tab?: 'growth' | 'vaccines') => {
+  const [healthTab, setHealthTab] = useState<HealthTab>('growth');
+  const [openPlan, setOpenPlan] = useState(false);
+  const openCareView = (view: 'health' | 'checklist' | 'one-year' | 'settings', tab?: HealthTab) => {
     setHealthTab(tab || 'growth');
-    changeView(view);
+    setOpenPlan(view === 'one-year');
+    changeView(view === 'one-year' ? 'checklist' : view);
   };
 
   const changeView = (view: View) => {
@@ -189,13 +220,18 @@ const App: React.FC = () => {
 
     // 1. Listen to Logs (only the recent days; older logs load on demand)
     const q = query(collection(db, 'logs'), where('startTime', '>=', RECENT_CUTOFF), orderBy('startTime', 'desc'));
-    const unsubLogs = onSnapshot(q, (snapshot) => {
+    let shown = false;
+    const unsubLogs = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      setLogsSynced(!snapshot.metadata.fromCache);
+      // An empty answer from this device's own cache only means "nothing stored yet".
+      const answered = !snapshot.empty || !snapshot.metadata.fromCache;
+      // Only the connection state changed.
+      if (shown && !snapshot.docChanges().length) return;
+      shown = answered;
       recentLogsRef.current = snapshot.docs
         .map(item => normalizeLog(item.id, item.data()))
         .filter((log): log is LogEntry => log !== null);
       const logs = mergeLogs(recentLogsRef.current, getOlderState().logs);
-      // An empty answer from this device's own cache only means "nothing stored yet".
-      const answered = !snapshot.empty || !snapshot.metadata.fromCache;
       setAppState(prev => ({ ...prev, logs, logsLoaded: prev.logsLoaded || answered }));
     }, onListenError);
 
@@ -231,6 +267,9 @@ const App: React.FC = () => {
           health: { vaccines: mergedVaccines, milestones: mergedMilestones },
           completedChecklistItems: data.completedChecklistItems || prev.completedChecklistItems,
           babyProfile: { ...prev.babyProfile, ...data.babyProfile },
+          allergens: normalizeAllergens(data.allergens),
+          visitQuestions: typeof data.visitQuestions === 'string' ? data.visitQuestions : '',
+          push: typeof data.push?.url === 'string' && typeof data.push?.key === 'string' ? { url: data.push.url, key: data.push.key } : null,
           sharedLoaded: true
         }));
       } else if (!fromCache) {
@@ -311,9 +350,9 @@ const App: React.FC = () => {
       case 'settings':
         return <Settings appState={appState} setAppState={setAppState} getAllLogs={getAllLogs} />;
       case 'health':
-        return <Health appState={appState} setAppState={setAppState} initialTab={healthTab} />;
+        return <Health appState={appState} setAppState={setAppState} initialTab={healthTab} older={olderState} onLoadOlder={loadOlder} />;
       case 'checklist':
-        return <DevelopmentChecklist appState={appState} setAppState={setAppState} />;
+        return <DevelopmentChecklist appState={appState} startWithPlan={openPlan} />;
       default:
         return <Tracker appState={appState} setAppState={setAppState} onNavigate={openCareView} />;
     }
@@ -366,7 +405,7 @@ const App: React.FC = () => {
             />
             <NavButton 
               active={currentView === 'checklist'} 
-              onClick={() => changeView('checklist')} 
+              onClick={() => openCareView('checklist')} 
               icon={<BabyIcon />} 
               label="發展" 
             />

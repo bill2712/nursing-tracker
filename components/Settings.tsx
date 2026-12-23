@@ -5,7 +5,10 @@ import { format } from 'date-fns';
 import { applyRestore, buildBackup, parseBackup, planRestore } from '../services/backup';
 import { requireLoaded, saveProfile } from '../services/sharedState';
 import { askNotificationPermission, canUseNotifications } from '../services/notifications';
+import { isPushOn } from '../services/push';
 import { showToast } from './Toast';
+import { InstallCard, PushCard } from './PushSettings';
+import SwitchRow from './SwitchRow';
 
 interface SettingsProps {
   appState: AppState;
@@ -218,7 +221,7 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
             checked={appState.reminders.quietNight}
             onChange={() => updateReminders({ quietNight: !appState.reminders.quietNight })}
           />
-          {canUseNotifications() && (
+          {canUseNotifications() && !isPushOn(appState.push) && (
             <SwitchRow
               label="電腦彈出通知" note="要開住呢個分頁先會彈出"
               checked={appState.reminders.enabled} onChange={toggleNotifications}
@@ -226,9 +229,12 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
           )}
         </div>
         <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-          提醒會喺「追蹤」頁最頂顯示，只影響呢部裝置。關咗 app 就唔會響；疫苗可以喺「健康」→「疫苗」加入手機日曆，日曆會提你。
+          提醒會喺「追蹤」頁最頂顯示，只影響呢部裝置。想關咗 app 都收到，睇下面。
         </p>
       </section>
+
+      <PushCard appState={appState} />
+      <InstallCard />
 
       <section className="space-y-4">
         <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">資料管理</h3>
@@ -347,19 +353,5 @@ const ReminderSelect: React.FC<ReminderSelectProps> = ({ label, value, options, 
     </label>
   );
 };
-
-const SwitchRow: React.FC<{ label: string; note: string; checked: boolean; onChange: () => void }> = ({ label, note, checked, onChange }) => (
-  <div className="flex min-h-14 items-center justify-between gap-3 py-2">
-    <div>
-      <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{label}</p>
-      <p className="text-xs text-slate-500 dark:text-slate-400">{note}</p>
-    </div>
-    <button role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className="grid h-11 w-14 shrink-0 place-items-center">
-      <span className={`h-7 w-12 rounded-full p-1 transition-colors ${checked ? 'bg-pink-600' : 'bg-slate-300 dark:bg-slate-600'}`}>
-        <span className={`block h-5 w-5 rounded-full bg-white transition-transform ${checked ? 'translate-x-5' : ''}`} />
-      </span>
-    </button>
-  </div>
-);
 
 export default Settings;

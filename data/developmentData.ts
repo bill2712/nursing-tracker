@@ -207,8 +207,8 @@ export const DEVELOPMENT_DATA: MonthChecklistData[] = [
       { id: 'm12-e-3', category: 'exercise', title: '形狀配對', description: '玩簡單的形狀配對玩具（如將圓形放入圓洞）。' }
     ],
     careTasks: [
-      { id: 'm12-c-1', category: 'care', title: '轉飲全脂牛奶', description: '可以從配方奶/母乳轉飲鮮牛奶（全脂），以補充鈣質和脂肪。' },
-      { id: 'm12-c-2', category: 'care', title: '戒奶樽', description: '盡量戒除使用奶樽喝奶，全面改用飲管杯或學習杯，預防蛀牙和咬合不正。' },
+      { id: 'm12-c-1', category: 'care', title: '轉飲全脂牛奶', description: '配方奶可以轉做全脂（3.25%）鮮奶，每日約 500ml，唔好多過 750ml；母乳可以繼續。詳細睇「1 歲過渡」。' },
+      { id: 'm12-c-2', category: 'care', title: '戒奶樽', description: '慢慢由奶樽轉用開口杯，目標係 12–18 個月之間唔再用奶樽同鴨嘴杯，預防蛀牙。' },
       { id: 'm12-c-3', category: 'care', title: '溫和管教', description: '設立清楚的界線。生氣時可以抱他離開現場令他冷靜，但不要大聲責罵。' }
     ]
   },

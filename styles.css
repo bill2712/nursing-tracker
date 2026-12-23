@@ -53,6 +53,8 @@
      page on each scroll frame, which made the app feel laggy. */
   .app-shell {
     isolation: isolate;
+    /* Opened from the home screen, the page can reach under the clock. */
+    padding-top: env(safe-area-inset-top);
     border: 1px solid rgb(255 255 255 / 72%);
     background: var(--app-canvas);
     box-shadow: 0 28px 90px rgb(43 54 88 / 18%);
@@ -251,7 +253,7 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    padding: 0;
+    padding: env(safe-area-inset-top) 0 0;
     background: rgb(15 23 42 / 55%);
     overscroll-behavior: contain;
     animation: fade-in 160ms ease-out;
@@ -514,6 +516,22 @@
 
 .app-shell button:not(:disabled) {
   touch-action: manipulation;
+}
+
+.visit-summary section { margin-top: 0.9rem; }
+.visit-summary h3 { font-size: 0.85rem; font-weight: 800; }
+.visit-summary ul { margin-top: 0.25rem; padding-left: 1.1rem; list-style: disc; font-size: 0.875rem; line-height: 1.55; }
+
+/* A plain copy of the check-up summary outside the app, only for paper. */
+.print-page { display: none; }
+
+@media print {
+  @page { margin: 16mm; }
+  body { background: #ffffff; }
+  body:has(> .print-page) > #root { display: none; }
+  .print-page { display: block; color: #000000; }
+  .print-page h1 { font-size: 1.4rem; font-weight: 800; }
+  .print-page section { break-inside: avoid; }
 }
 
 @layer utilities {

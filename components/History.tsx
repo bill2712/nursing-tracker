@@ -1,3 +1,4 @@
+import { getReaction } from '../services/stats';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { format, startOfDay, endOfDay } from 'date-fns';
 import { zhHK } from 'date-fns/locale';
@@ -915,7 +916,7 @@ const LogRow = React.memo<LogRowProps>(({ log, isDeleting, onEdit, onDelete }) =
           {log.details.foods?.map((food, i) => (
             <span key={i} className="text-xs bg-orange-50 dark:bg-orange-900/20 text-orange-700 dark:text-orange-300 px-2 py-0.5 rounded-md font-semibold">{food}</span>
           ))}
-          {log.details.reaction && <span className="text-xs bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-md font-bold border border-red-100 dark:border-red-900/50">反應: {log.details.reaction}</span>}
+          {getReaction(log) && <span className="text-xs bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-md font-bold border border-red-100 dark:border-red-900/50">反應：{getReaction(log)}</span>}
         </div>
         <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1 truncate tabular-nums">
           {format(new Date(log.startTime), 'HH:mm')}
