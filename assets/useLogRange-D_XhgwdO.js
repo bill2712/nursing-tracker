@@ -1,1 +1,0 @@
-import{r as n}from"./react-aQhjWvHk.js";import{s as m,ab as u}from"./index-BBAI8hQK.js";const p=(a,s,c)=>{const[f,e]=n.useState(!1),o=m(u(Date.now(),a-1)).getTime(),t=s.hasMore&&o<s.loadedFrom,r=()=>{e(!1),c(o).catch(i=>{console.error(i),e(!0)})};return n.useEffect(()=>{t&&!s.loading&&r()},[a,t]),{missing:t,failed:f,load:r}};export{p as u};
