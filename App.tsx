@@ -6,6 +6,11 @@ import { INITIAL_VACCINES, INITIAL_MILESTONES } from './data/healthData';
 import { ToastHost } from './components/Toast';
 import { MODAL_ROOT_ID } from './components/ModalPortal';
 import { startUpdateCheck } from './services/updateCheck';
+import ErrorBoundary from './components/ErrorBoundary';
+import { normalizeTimer } from './services/timer';
+import { normalizeReminders, getDueReminders } from './services/care';
+import { showSystemNotification } from './services/notifications';
+import { getTrackerSummary, normalizeLog } from './utils';
 
 const pageLoaders = {
   history: () => import('./components/History'),
@@ -34,24 +39,34 @@ const preloadPages = () => {
 type View = 'tracker' | 'history' | 'analysis' | 'checklist' | 'settings' | 'health' | 'growth';
 
 import { onAuthStateChanged, User, signOut } from 'firebase/auth';
-import { collection, onSnapshot, query, orderBy, doc, setDoc, where, getDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, doc, setDoc, where } from 'firebase/firestore';
 import { RECENT_CUTOFF, getOlderState, subscribeOlder, loadOlder, loadAllOlder, mergeLogs, OlderLogsState } from './services/olderLogs';
 import { auth, db } from './services/firebase';
 import Login from './components/Login';
 
 const ALERT_emails = ["bill27122002@gmail.com", "suet0806@gmail.com"];
 
+const PREFS_KEY = 'nurturetrack-local-prefs';
+
+const loadPrefs = (): any => {
+  try { return JSON.parse(window.localStorage.getItem(PREFS_KEY) || '{}') || {}; }
+  catch { return {}; }
+};
+
 const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Initialize with default state
-  const [appState, setAppState] = useState<AppState>({ 
+  const [appState, setAppState] = useState<AppState>(() => {
+    const prefs = loadPrefs();
+    return {
     logs: [], 
     activeTimer: null,
-    reminders: { enabled: false, feeding: 0, sleep: 0, diaper: 0, lastNotified: {} },
-    sleepGoal: { hours: 14, minutes: 0 },
-    darkMode: false,
+    logsLoaded: false,
+    sharedLoaded: false,
+    reminders: normalizeReminders(prefs.reminders),
+    darkMode: !!prefs.darkMode,
     growth: [],
     babyProfile: {
         name: 'Baby',
@@ -65,29 +80,19 @@ const App: React.FC = () => {
         milestones: INITIAL_MILESTONES.map(m => ({ ...m, completed: false }))
     },
     completedChecklistItems: []
+    };
   });
-
-  // Load purely local settings (dark mode, reminders) on mount
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem('nurturetrack-local-prefs');
-      if (stored) {
-        const prefs = JSON.parse(stored);
-        setAppState(prev => ({
-          ...prev,
-          ...(prefs.darkMode !== undefined ? { darkMode: prefs.darkMode } : {}),
-          ...(prefs.reminders ? { reminders: prefs.reminders } : {})
-        }));
-      }
-    } catch(e) {}
-  }, []);
 
   // Save purely local settings whenever they change
   useEffect(() => {
-    window.localStorage.setItem('nurturetrack-local-prefs', JSON.stringify({
-      darkMode: appState.darkMode,
-      reminders: appState.reminders
-    }));
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify({
+        darkMode: appState.darkMode,
+        reminders: appState.reminders
+      }));
+    } catch {
+      // Storage can be full or blocked; the settings then last for this visit.
+    }
   }, [appState.darkMode, appState.reminders]);
 
   const [currentView, setCurrentView] = useState<View>('tracker');
@@ -95,6 +100,47 @@ const App: React.FC = () => {
   // Offer a reload when a newer version has been deployed (long-open desktop tabs).
   const [updateReady, setUpdateReady] = useState(false);
   useEffect(() => startUpdateCheck(() => setUpdateReady(true)), []);
+
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine !== false);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+
+  // Firestore stops a listener for good after an error, which left the screen
+  // frozen on old data without saying so. Show it and let the user reconnect.
+  const [syncError, setSyncError] = useState(false);
+  const [syncAttempt, setSyncAttempt] = useState(0);
+
+  // Desktop browsers can show a system notification while this tab is open.
+  const latestState = useRef(appState);
+  latestState.current = appState;
+  useEffect(() => {
+    if (!appState.reminders.enabled) return;
+    const check = () => {
+      const { logs, reminders, activeTimer } = latestState.current;
+      const now = Date.now();
+      const fresh = getDueReminders(getTrackerSummary(logs, now).lastActivities, reminders, now, activeTimer)
+        .filter(item => reminders.lastNotified[item.key] !== item.dueAt);
+      if (!fresh.length) return;
+      fresh.forEach(item => showSystemNotification(item.title, item.detail, item.key));
+      setAppState(prev => ({
+        ...prev,
+        reminders: {
+          ...prev.reminders,
+          lastNotified: { ...prev.reminders.lastNotified, ...Object.fromEntries(fresh.map(item => [item.key, item.dueAt])) }
+        }
+      }));
+    };
+    check();
+    const intervalId = window.setInterval(check, 30000);
+    return () => window.clearInterval(intervalId);
+  }, [appState.reminders.enabled, appState.logsLoaded]);
 
   // Recent logs come from the live listener; older ones are loaded on demand.
   const recentLogsRef = useRef<LogEntry[]>([]);
@@ -108,6 +154,12 @@ const App: React.FC = () => {
     await loadAllOlder();
     return mergeLogs(recentLogsRef.current, getOlderState().logs);
   }, []);
+
+  const [healthTab, setHealthTab] = useState<'growth' | 'vaccines'>('growth');
+  const openCareView = (view: 'health' | 'checklist' | 'settings', tab?: 'growth' | 'vaccines') => {
+    setHealthTab(tab || 'growth');
+    changeView(view);
+  };
 
   const changeView = (view: View) => {
     setCurrentView(view);
@@ -129,53 +181,33 @@ const App: React.FC = () => {
 
     preloadPages();
 
+    setSyncError(false);
+    const onListenError = (error: unknown) => {
+      console.error(error);
+      setSyncError(true);
+    };
+
     // 1. Listen to Logs (only the recent days; older logs load on demand)
     const q = query(collection(db, 'logs'), where('startTime', '>=', RECENT_CUTOFF), orderBy('startTime', 'desc'));
     const unsubLogs = onSnapshot(q, (snapshot) => {
-      recentLogsRef.current = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as LogEntry));
+      recentLogsRef.current = snapshot.docs
+        .map(item => normalizeLog(item.id, item.data()))
+        .filter((log): log is LogEntry => log !== null);
       const logs = mergeLogs(recentLogsRef.current, getOlderState().logs);
-      setAppState(prev => ({ 
-          ...prev, 
-          logs,
-          // Merge in health data if not present (migration)
-          health: prev.health || {
-            vaccines: INITIAL_VACCINES.map(v => ({ ...v, completed: false })),
-            milestones: INITIAL_MILESTONES.map(m => ({ ...m, completed: false }))
-          },
-          // Merge in checklist
-          completedChecklistItems: prev.completedChecklistItems || []
-      }));
-    });
+      // An empty answer from this device's own cache only means "nothing stored yet".
+      const answered = !snapshot.empty || !snapshot.metadata.fromCache;
+      setAppState(prev => ({ ...prev, logs, logsLoaded: prev.logsLoaded || answered }));
+    }, onListenError);
 
     // 2. Listen to Active Timer (Global Singleton)
     const unsubTimer = onSnapshot(doc(db, 'system', 'activeTimer'), (docSnap) => {
-      if (docSnap.exists()) {
-        setAppState(prev => ({ ...prev, activeTimer: docSnap.data() as any }));
-      } else {
-        setAppState(prev => ({ ...prev, activeTimer: null }));
-      }
-    });
+      setAppState(prev => ({ ...prev, activeTimer: docSnap.exists() ? normalizeTimer(docSnap.data()) : null }));
+    }, onListenError);
 
     // 3. Listen to Shared State (Growth, Health, Checklist)
     const sharedRef = doc(db, 'system', 'sharedState');
-    const initSharedState = async () => {
-      const docSnap = await getDoc(sharedRef);
-      if (!docSnap.exists()) {
-        await setDoc(sharedRef, {
-          growth: [],
-          health: {
-            vaccines: INITIAL_VACCINES.map(v => ({...v, completed: false})),
-            milestones: INITIAL_MILESTONES.map(m => ({...m, completed: false}))
-          },
-          completedChecklistItems: [],
-          babyProfile: appState.babyProfile,
-          sleepGoal: appState.sleepGoal
-        });
-      }
-    };
-    initSharedState();
-
     const unsubShared = onSnapshot(sharedRef, (docSnap) => {
+      const { fromCache } = docSnap.metadata;
       if (docSnap.exists()) {
         const data = docSnap.data();
         const mergedVaccines = INITIAL_VACCINES.map(v => {
@@ -198,18 +230,29 @@ const App: React.FC = () => {
           growth: data.growth || prev.growth,
           health: { vaccines: mergedVaccines, milestones: mergedMilestones },
           completedChecklistItems: data.completedChecklistItems || prev.completedChecklistItems,
-          babyProfile: data.babyProfile || prev.babyProfile,
-          sleepGoal: data.sleepGoal || prev.sleepGoal
+          babyProfile: { ...prev.babyProfile, ...data.babyProfile },
+          sharedLoaded: true
         }));
+      } else if (!fromCache) {
+        // Only the server can say the document really doesn't exist yet. Going
+        // by the local copy could replace the real data with these defaults.
+        setDoc(sharedRef, {
+          growth: [],
+          health: {
+            vaccines: INITIAL_VACCINES.map(v => ({ ...v, completed: false })),
+            milestones: INITIAL_MILESTONES.map(m => ({ ...m, completed: false }))
+          },
+          completedChecklistItems: []
+        }, { merge: true }).catch(onListenError);
       }
-    });
+    }, onListenError);
 
     return () => {
       unsubLogs();
       unsubTimer();
       unsubShared();
     };
-  }, [user]);
+  }, [user, syncAttempt]);
 
   // Handle Logout
   const handleLogout = () => signOut(auth);
@@ -247,23 +290,32 @@ const App: React.FC = () => {
 
   // Render view based on state
   const renderView = () => {
+    // Until the data is here these pages would show "no records" and a baby
+    // born today, which looks like everything was lost.
+    const ready = currentView === 'history' || currentView === 'analysis' ? appState.logsLoaded : appState.sharedLoaded;
+    if (currentView !== 'tracker' && !ready) return (
+      <div role="status" className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-sm font-semibold text-slate-500 dark:text-slate-400">
+        <div className="spinner" aria-hidden="true" />
+        {online ? '載入緊資料…' : '呢部機未有資料，連線後會自動載入'}
+      </div>
+    );
     switch (currentView) {
       case 'tracker':
-        return <Tracker appState={appState} setAppState={setAppState} />;
+        return <Tracker appState={appState} setAppState={setAppState} onNavigate={openCareView} />;
       case 'history':
         return <History logs={appState.logs} setAppState={setAppState} older={olderState} onLoadOlder={loadOlder} getAllLogs={getAllLogs} />;
       case 'analysis':
-        return <Analysis appState={appState} />;
+        return <Analysis appState={appState} older={olderState} onLoadOlder={loadOlder} />;
       case 'growth':
         return <Growth appState={appState} setAppState={setAppState} />;
       case 'settings':
         return <Settings appState={appState} setAppState={setAppState} getAllLogs={getAllLogs} />;
       case 'health':
-        return <Health appState={appState} setAppState={setAppState} />;
+        return <Health appState={appState} setAppState={setAppState} initialTab={healthTab} />;
       case 'checklist':
         return <DevelopmentChecklist appState={appState} setAppState={setAppState} />;
       default:
-        return <Tracker appState={appState} setAppState={setAppState} />;
+        return <Tracker appState={appState} setAppState={setAppState} onNavigate={openCareView} />;
     }
   };
 
@@ -278,10 +330,19 @@ const App: React.FC = () => {
               有新版本，撳此重新載入
             </button>
           )}
+          {syncError ? (
+            <button onClick={() => setSyncAttempt(n => n + 1)} className="status-banner status-banner--error shrink-0">
+              同步中斷咗，撳此重新連線
+            </button>
+          ) : !online && (
+            <p role="status" className="status-banner shrink-0">離線中：可以照記錄，返上網會自動同步</p>
+          )}
           <main className="app-main flex-1 overflow-y-auto no-scrollbar relative">
+             <ErrorBoundary resetKey={currentView}>
              <Suspense fallback={<div className="flex min-h-full items-center justify-center p-6"><div className="spinner" aria-label="載入頁面中" /></div>}>
                {renderView()}
              </Suspense>
+             </ErrorBoundary>
           </main>
 
           <nav aria-label="主要導覽" className="bottom-nav flex justify-around items-center px-1 z-10 shrink-0 safe-area-pb transition-colors duration-200">
@@ -311,7 +372,7 @@ const App: React.FC = () => {
             />
             <NavButton 
               active={currentView === 'health'} 
-              onClick={() => changeView('health')} 
+              onClick={() => openCareView('health')} 
               icon={<HeartIcon />} 
               label="健康" 
             />

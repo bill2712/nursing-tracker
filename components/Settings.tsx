@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { AppState, LogEntry } from '../types';
+import { AppState, BabyProfile, LogEntry, ReminderConfig } from '../types';
 import { exportToCSV, downloadFile } from '../utils';
 import { format } from 'date-fns';
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../services/firebase';
+import { applyRestore, buildBackup, parseBackup, planRestore } from '../services/backup';
+import { requireLoaded, saveProfile } from '../services/sharedState';
+import { askNotificationPermission, canUseNotifications } from '../services/notifications';
+import { showToast } from './Toast';
 
 interface SettingsProps {
   appState: AppState;
@@ -12,165 +14,118 @@ interface SettingsProps {
 }
 
 const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }) => {
-  // Backups must include every log, not only the recent days kept live.
-  const allLogs = async () => {
-    if (!getAllLogs) return appState.logs;
-    try { return await getAllLogs(); }
-    catch (e) { console.error(e); alert('載入全部紀錄失敗，請稍後再試。'); throw e; }
-  };
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  const handleExportJson = async () => {
-    const data = JSON.stringify(await allLogs());
-    navigator.clipboard.writeText(data).then(() => {
-      alert("資料已複製到剪貼簿！傳送給伴侶。");
+  // Backups must include every log, not only the recent days kept live.
+  const withAllLogs = async (label: string, use: (logs: LogEntry[]) => void | Promise<void>) => {
+    if (busy || !requireLoaded(appState.logsLoaded && appState.sharedLoaded)) return;
+    setBusy(label);
+    try {
+      const logs = getAllLogs ? await getAllLogs() : appState.logs;
+      await use(logs);
+    } catch (error) {
+      console.error(error);
+      alert('做唔到，請檢查網絡後再試。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCopy = () => withAllLogs('準備緊備份…', async logs => {
+    const text = JSON.stringify(buildBackup(logs, appState));
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast({ message: '已複製備份文字' });
+    } catch {
+      // iPhone only allows copying right after the tap, not after loading.
+      alert('呢部機唔畀複製咁多文字，請用「下載備份檔」。');
+    }
+  });
+
+  const handleDownloadBackup = () => withAllLogs('準備緊備份…', logs => {
+    downloadFile(JSON.stringify(buildBackup(logs, appState), null, 2), `nurturetrack-backup-${format(new Date(), 'yyyy-MM-dd-HHmm')}.json`, 'application/json');
+  });
+
+  const importBackup = (text: string, onDone?: () => void) => {
+    let backup: ReturnType<typeof parseBackup>;
+    try {
+      backup = parseBackup(text);
+    } catch (error) {
+      console.error(error);
+      alert('讀唔到呢份備份。請確認係由呢個 app 匯出嘅檔案或者文字。');
+      return;
+    }
+    withAllLogs('匯入緊，請唔好關閉…', async logs => {
+      const plan = planRestore(backup, logs, appState);
+      const skipped = backup.skipped ? `\n有 ${backup.skipped} 項讀唔到，會略過。` : '';
+      if (!plan.logs.length && !plan.otherCount) {
+        alert(`冇新資料需要匯入，全部已經有。${skipped}`);
+        return;
+      }
+      if (!navigator.onLine) {
+        alert('匯入需要上網，請連線後再試。');
+        return;
+      }
+      if (!confirm(`會加入 ${plan.logs.length} 項日常紀錄${plan.otherCount ? `，同 ${plan.otherCount} 項成長／疫苗／發展紀錄` : ''}。現有資料唔會改。繼續？${skipped}`)) return;
+      await applyRestore(plan);
+      onDone?.();
+      alert(`已經匯入並同步 ${plan.logs.length + plan.otherCount} 項。`);
     });
   };
 
-  const handleDownloadBackup = async () => {
-    const data = JSON.stringify(await allLogs(), null, 2);
-    downloadFile(data, `nurturetrack-backup-${format(new Date(), 'yyyy-MM-dd-HHmm')}.json`, 'application/json');
-  };
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const text = event.target?.result as string;
-        const parsedLogs = JSON.parse(text);
-        
-        if (Array.isArray(parsedLogs)) {
-             if(confirm(`在檔案中找到 ${parsedLogs.length} 筆紀錄。要合併到目前紀錄嗎？`)) {
-                // Sanitize IDs
-                const sanitizedLogs = parsedLogs.map((l: any) => ({
-                    ...l,
-                    id: String(l.id)
-                })) as LogEntry[];
-
-                // Merge Logic
-                const currentIds = new Set(appState.logs.map(l => String(l.id)));
-                const newLogs = sanitizedLogs.filter(l => !currentIds.has(l.id));
-
-                if (newLogs.length === 0) {
-                    alert("沒有新資料可匯入 (所有紀錄已存在)。");
-                    return;
-                }
-
-                setAppState(prev => ({ 
-                    ...prev, 
-                    logs: [...prev.logs, ...newLogs].sort((a, b) => b.startTime - a.startTime) 
-                }));
-                alert(`成功匯入 ${newLogs.length} 筆新紀錄！`);
-             }
-        } else {
-            alert("檔案格式無效。需要紀錄的 JSON 陣列。");
-        }
-      } catch (err) {
-        console.error(err);
-        alert("解析檔案失敗。檔案是否為有效的 JSON 備份？");
-      }
-    };
-    reader.readAsText(file);
-    // Reset input
-    e.target.value = '';
+    const text = await file.text().catch(() => '');
+    input.value = '';
+    importBackup(text);
   };
 
-  const handleManualImportJson = () => {
-    try {
-      const parsedLogs = JSON.parse(importText);
-      if (Array.isArray(parsedLogs)) {
-        if(confirm("這將合併匯入資料與目前資料。繼續？")) {
-            // Sanitize and normalize IDs to strings
-            const sanitizedLogs = parsedLogs.map((l: any) => ({
-              ...l,
-              id: String(l.id)
-            })) as LogEntry[];
-
-            // Merge and deduplicate by ID
-            const currentIds = new Set(appState.logs.map(l => String(l.id)));
-            const newLogs = sanitizedLogs.filter(l => !currentIds.has(l.id));
-            
-            if (newLogs.length === 0) {
-              alert("No new data found to import.");
-              return;
-            }
-
-            setAppState(prev => ({ ...prev, logs: [...prev.logs, ...newLogs] }));
-            setImportText('');
-            setShowImport(false);
-            alert(`成功匯入 ${newLogs.length} 筆紀錄！`);
-        }
-      } else {
-        alert("資料格式無效：需要紀錄的陣列。");
-      }
-    } catch (e) {
-      console.error(e);
-      alert("解析資料錯誤。請確認貼上的是正確的 JSON 文字。");
-    }
-  };
-
-  const clearAllData = () => {
-      if(confirm("嚴重警告：這將永久刪除所有歷史紀錄。確定嗎？")) {
-          setAppState(prev => ({ ...prev, logs: [] }));
-      }
-  }
+  const updateReminders = (changes: Partial<ReminderConfig>) =>
+    setAppState(prev => ({ ...prev, reminders: { ...prev.reminders, ...changes } }));
 
   const toggleNotifications = async () => {
-    if (appState.reminders.enabled) {
-      setAppState(prev => ({ ...prev, reminders: { ...prev.reminders, enabled: false } }));
-    } else {
-      const permission = await Notification.requestPermission();
-      if (permission === 'granted') {
-        setAppState(prev => ({ ...prev, reminders: { ...prev.reminders, enabled: true } }));
-      } else {
-        alert("您必須在瀏覽器設定中允許通知才能使用此功能。");
-      }
-    }
+    if (appState.reminders.enabled) { updateReminders({ enabled: false }); return; }
+    if (await askNotificationPermission()) updateReminders({ enabled: true });
+    else alert('瀏覽器未允許通知。請喺瀏覽器設定開返，再試一次。');
   };
 
-  const updateReminder = (field: 'feeding' | 'sleep' | 'diaper', value: number) => {
-    setAppState(prev => ({
-      ...prev,
-      reminders: { ...prev.reminders, [field]: value }
-    }));
+  // Only the edited fields, so an update from the other phone doesn't wipe what
+  // is being typed here.
+  const [profileEdits, setProfileEdits] = useState<Partial<BabyProfile>>({});
+  const localProfile = { ...appState.babyProfile, ...profileEdits };
+  const setLocalProfile = (update: (previous: BabyProfile) => BabyProfile) => {
+    const next = update(localProfile);
+    setProfileEdits({ name: next.name, birthDate: next.birthDate, gender: next.gender });
   };
+  const hasProfileEdits = Object.keys(profileEdits).length > 0;
 
-  const updateSleepGoal = async (field: 'hours' | 'minutes', value: number) => {
-    const newSleepGoal = { ...appState.sleepGoal, [field]: value };
-    setAppState(prev => ({ ...prev, sleepGoal: newSleepGoal }));
-    await setDoc(doc(db, 'system', 'sharedState'), { sleepGoal: newSleepGoal }, { merge: true });
-  };
-
-  const [localProfile, setLocalProfile] = useState(appState.babyProfile);
-  React.useEffect(() => {
-      setLocalProfile(appState.babyProfile);
-  }, [appState.babyProfile]);
-
-  const handleSaveProfile = async () => {
-      try {
-          setAppState(prev => ({ ...prev, babyProfile: localProfile }));
-          await setDoc(doc(db, 'system', 'sharedState'), { babyProfile: localProfile }, { merge: true });
-          alert("寶寶資料已成功儲存並同步！");
-      } catch (err) {
-          console.error(err);
-          alert("儲存失敗，請檢查網路連線。");
-      }
+  const handleSaveProfile = () => {
+    if (!requireLoaded(appState.sharedLoaded)) return;
+    const name = localProfile.name.trim();
+    if (!name) { alert('請輸入名字'); return; }
+    if (localProfile.birthDate > Date.now()) { alert('出生日期不能遲於今日'); return; }
+    saveProfile({ name, birthDate: localProfile.birthDate, gender: localProfile.gender });
+    setProfileEdits({});
+    showToast({ message: '已儲存寶寶資料' });
   };
 
   return (
     <div className="page-shell space-y-8 p-4 pb-24 sm:p-5 sm:pb-24">
       <header className="page-header">
         <div>
-          <p className="page-eyebrow">Preferences</p>
+          <p className="page-eyebrow">個人化</p>
           <h1 className="page-title">設定</h1>
         </div>
         <div className="flex items-center space-x-3">
              <span className="text-sm font-bold text-slate-500 dark:text-slate-400">深色模式</span>
              <button 
+               role="switch"
+               aria-checked={appState.darkMode}
+               aria-label="深色模式"
                onClick={() => setAppState(prev => ({ ...prev, darkMode: !prev.darkMode }))}
                className={`w-12 h-6 rounded-full p-1 transition-colors duration-200 ease-in-out ${appState.darkMode ? 'bg-indigo-600' : 'bg-slate-200'}`}
              >
@@ -185,7 +140,8 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
             <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">寶寶設定</h3>
             <button 
                 onClick={handleSaveProfile}
-                className="primary-action px-4 py-2.5 text-xs"
+                disabled={!hasProfileEdits}
+                className="primary-action px-4 py-2.5 text-xs disabled:opacity-50"
             >
                 儲存設定
             </button>
@@ -238,97 +194,40 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
         </div>
       </section>
 
-      {/* Sleep Goals */}
+      {/* Reminders */}
       <section className="space-y-4">
-        <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">每日沖涼目標</h3>
-        <div className="ui-card flex items-center justify-between p-6">
-           <div className="flex flex-col items-center">
-              <input 
-                type="number" min="0" max="24"
-                value={appState.sleepGoal.hours}
-                onChange={(e) => updateSleepGoal('hours', parseInt(e.target.value) || 0)}
-                className="w-16 p-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 rounded-lg text-center text-xl font-bold dark:text-white"
-              />
-              <span className="text-xs text-slate-500 mt-1">小時</span>
-           </div>
-           <span className="text-slate-300 text-2xl">:</span>
-           <div className="flex flex-col items-center">
-              <input 
-                type="number" min="0" max="59"
-                value={appState.sleepGoal.minutes}
-                onChange={(e) => updateSleepGoal('minutes', parseInt(e.target.value) || 0)}
-                className="w-16 p-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 rounded-lg text-center text-xl font-bold dark:text-white"
-              />
-              <span className="text-xs text-slate-500 mt-1">分鐘</span>
-           </div>
-           <div className="text-xs text-slate-400 w-24 text-right">
-              總目標: <br/>
-              <span className="font-bold text-indigo-500">{appState.sleepGoal.hours}h {appState.sleepGoal.minutes}m</span> ({((appState.sleepGoal.hours || 0) + (appState.sleepGoal.minutes || 0)/60).toFixed(1)}h)
-           </div>
+        <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">提醒</h3>
+        <div className="ui-card divide-y divide-slate-100 px-5 dark:divide-slate-800">
+          <ReminderSelect
+            label="餵奶" value={appState.reminders.feeding}
+            options={[120, 150, 180, 210, 240, 270, 300, 360].map(minutes => ({ value: minutes, label: `${minutes / 60} 小時後` }))}
+            onChange={feeding => updateReminders({ feeding })}
+          />
+          <ReminderSelect
+            label="換片" value={appState.reminders.diaper}
+            options={[120, 180, 240, 300, 360].map(minutes => ({ value: minutes, label: `${minutes / 60} 小時後` }))}
+            onChange={diaper => updateReminders({ diaper })}
+          />
+          <ReminderSelect
+            label="沖涼" value={appState.reminders.bathDays}
+            options={[1, 2, 3, 4, 7].map(days => ({ value: days, label: `${days} 日後` }))}
+            onChange={bathDays => updateReminders({ bathDays })}
+          />
+          <SwitchRow
+            label="夜晚唔提醒" note="晚上 10 時至朝早 7 時"
+            checked={appState.reminders.quietNight}
+            onChange={() => updateReminders({ quietNight: !appState.reminders.quietNight })}
+          />
+          {canUseNotifications() && (
+            <SwitchRow
+              label="電腦彈出通知" note="要開住呢個分頁先會彈出"
+              checked={appState.reminders.enabled} onChange={toggleNotifications}
+            />
+          )}
         </div>
-      </section>
-
-      {/* Reminders Section */}
-      <section className="space-y-4">
-        <div className="flex justify-between items-center">
-          <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">提醒</h3>
-          <button 
-             onClick={toggleNotifications}
-             className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${appState.reminders.enabled ? 'bg-pink-100 dark:bg-pink-900/30 text-pink-600 dark:text-pink-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'}`}
-          >
-             {appState.reminders.enabled ? '已啟用' : '已停用'}
-          </button>
-        </div>
-        
-        {appState.reminders.enabled && (
-          <div className="ui-card animate-soft-pop space-y-6 p-6">
-             <div className="space-y-2">
-               <div className="flex justify-between text-sm font-medium text-slate-700 dark:text-slate-300">
-                  <span>餵奶提醒</span>
-               </div>
-               <div className="flex items-center space-x-3">
-                 <input 
-                   type="number" min="0" 
-                   value={appState.reminders.feeding}
-                   onChange={(e) => updateReminder('feeding', parseInt(e.target.value) || 0)}
-                   className="w-20 p-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-center"
-                 />
-                 <span className="text-slate-500 dark:text-slate-400 text-sm">上次餵奶後幾分鐘</span>
-               </div>
-               <p className="text-xs text-slate-400">設為 0 可停用此提醒。</p>
-             </div>
-
-             <div className="space-y-2">
-               <div className="flex justify-between text-sm font-medium text-slate-700 dark:text-slate-300">
-                  <span>沖涼提醒</span>
-               </div>
-               <div className="flex items-center space-x-3">
-                 <input 
-                   type="number" min="0" 
-                   value={appState.reminders.sleep}
-                   onChange={(e) => updateReminder('sleep', parseInt(e.target.value) || 0)}
-                   className="w-20 p-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-center"
-                 />
-                 <span className="text-slate-500 dark:text-slate-400 text-sm">醒來後幾分鐘</span>
-               </div>
-             </div>
-
-             <div className="space-y-2">
-               <div className="flex justify-between text-sm font-medium text-slate-700 dark:text-slate-300">
-                  <span>換片檢查</span>
-               </div>
-               <div className="flex items-center space-x-3">
-                 <input 
-                   type="number" min="0" 
-                   value={appState.reminders.diaper}
-                   onChange={(e) => updateReminder('diaper', parseInt(e.target.value) || 0)}
-                   className="w-20 p-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-center"
-                 />
-                 <span className="text-slate-500 dark:text-slate-400 text-sm">上次換片後幾分鐘</span>
-               </div>
-             </div>
-          </div>
-        )}
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          提醒會喺「追蹤」頁最頂顯示，只影響呢部裝置。關咗 app 就唔會響；疫苗可以喺「健康」→「疫苗」加入手機日曆，日曆會提你。
+        </p>
       </section>
 
       <section className="space-y-4">
@@ -336,24 +235,18 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
         
         <div className="ui-card overflow-hidden">
            <button 
-              onClick={async () => exportToCSV(await allLogs())}
-              className="w-full text-left px-6 py-4 hover:bg-slate-50 dark:hover:bg-slate-800 border-b border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-medium"
+              onClick={() => withAllLogs('準備緊 CSV…', logs => exportToCSV(logs))}
+              className="w-full text-left px-6 py-4 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium"
            >
-              下載 CSV 匯出
-           </button>
-           <button 
-             onClick={clearAllData}
-             className="w-full text-left px-6 py-4 hover:bg-red-50 dark:hover:bg-red-900/10 text-red-600 dark:text-red-400 font-medium"
-           >
-              清除所有資料
+              下載 CSV（Excel 可以開）
            </button>
         </div>
       </section>
 
       <section className="space-y-4">
-        <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">伴侶共享 (檔案同步)</h3>
+        <h3 className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">備份</h3>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-           下載備份檔並傳送給伴侶以同步裝置。
+           資料平時已經自動同步到雲端，同伴侶登入就睇到。備份檔包括全部日常、成長、疫苗同發展紀錄，建議間中下載一份。
         </p>
 
         <div className="ui-card space-y-4 p-6">
@@ -369,22 +262,23 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
             <div className="relative">
                 <input 
                     type="file" 
-                    accept=".json"
+                    accept=".json,application/json"
+                    aria-label="由備份檔還原"
                     onChange={handleFileUpload}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 />
                 <button 
                     className="w-full py-3 bg-slate-800 dark:bg-slate-700 text-white font-semibold rounded-lg hover:bg-slate-900 dark:hover:bg-slate-600 pointer-events-none"
                 >
-                    從檔案還原 / 合併
+                    由備份檔還原
                 </button>
             </div>
 
             <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
-                <p className="text-xs text-slate-400 mb-2 text-center">- 或傳統純文字 -</p>
+                <p className="text-xs text-slate-400 mb-2 text-center">或者用文字</p>
                 <div className="flex space-x-2">
                     <button 
-                        onClick={handleExportJson}
+                        onClick={handleCopy}
                         className="flex-1 py-2 text-xs font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-lg"
                     >
                         複製文字
@@ -401,12 +295,12 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
                     <div className="mt-3 space-y-3 animate-fade-in">
                         <textarea 
                             className="w-full h-32 p-3 text-xs font-mono border border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-800 dark:text-slate-300"
-                            placeholder="在此貼上 JSON 文字資料..."
+                            placeholder="喺度貼上備份文字…"
                             value={importText}
                             onChange={(e) => setImportText(e.target.value)}
                         />
                         <button 
-                            onClick={handleManualImportJson}
+                            onClick={() => importBackup(importText, () => { setImportText(''); setShowImport(false); })}
                             disabled={!importText}
                             className="w-full py-3 bg-slate-800 dark:bg-slate-700 text-white font-semibold rounded-lg hover:bg-slate-900 dark:hover:bg-slate-600 disabled:opacity-50"
                         >
@@ -417,8 +311,55 @@ const Settings: React.FC<SettingsProps> = ({ appState, setAppState, getAllLogs }
             </div>
         </div>
       </section>
+      {busy && (
+        <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40">
+          <p className="flex items-center gap-3 rounded-2xl bg-white px-6 py-4 text-sm font-bold text-slate-700 shadow-xl dark:bg-slate-800 dark:text-slate-200">
+            <span className="spinner spinner--small" aria-hidden="true" />{busy}
+          </p>
+        </div>
+      )}
     </div>
   );
 };
+
+interface ReminderSelectProps {
+  label: string;
+  value: number;
+  options: { value: number; label: string }[];
+  onChange: (value: number) => void;
+}
+
+const ReminderSelect: React.FC<ReminderSelectProps> = ({ label, value, options, onChange }) => {
+  // Keep a value saved by an older version selectable.
+  const known = value === 0 || options.some(option => option.value === value);
+  return (
+    <label className="flex min-h-14 items-center justify-between gap-3 text-sm font-bold text-slate-700 dark:text-slate-200">
+      {label}
+      <select
+        value={value}
+        onChange={event => onChange(Number(event.target.value))}
+        className="min-h-11 rounded-lg border border-slate-200 bg-slate-50 px-3 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+      >
+        <option value={0}>唔提醒</option>
+        {!known && <option value={value}>{Math.round(value / 6) / 10} 小時後</option>}
+        {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>
+  );
+};
+
+const SwitchRow: React.FC<{ label: string; note: string; checked: boolean; onChange: () => void }> = ({ label, note, checked, onChange }) => (
+  <div className="flex min-h-14 items-center justify-between gap-3 py-2">
+    <div>
+      <p className="text-sm font-bold text-slate-700 dark:text-slate-200">{label}</p>
+      <p className="text-xs text-slate-500 dark:text-slate-400">{note}</p>
+    </div>
+    <button role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className="grid h-11 w-14 shrink-0 place-items-center">
+      <span className={`h-7 w-12 rounded-full p-1 transition-colors ${checked ? 'bg-pink-600' : 'bg-slate-300 dark:bg-slate-600'}`}>
+        <span className={`block h-5 w-5 rounded-full bg-white transition-transform ${checked ? 'translate-x-5' : ''}`} />
+      </span>
+    </button>
+  </div>
+);
 
 export default Settings;

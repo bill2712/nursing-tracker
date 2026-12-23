@@ -1,25 +1,34 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { format } from 'date-fns';
 import { MilkIcon, PencilIcon, PumpIcon, DropletIcon } from './Icons';
 import { AppState, LogEntry, ActivityType } from '../types';
-import { formatTimer, generateId, formatTimeAgoAbsolute, normalizeMl, getTrackerSummary, getFinishedTimerTimes, parseMlInput, withoutUndefined, getDefaultEntryTimes } from '../utils';
+import { formatTimer, generateId, formatTimeAgoAbsolute, normalizeMl, getTrackerSummary, getFinishedTimerTimes, parseMlInput, withoutUndefined, getDefaultEntryTimes, formatAge, getCompletedMonths, getQuickAmounts, isFutureTime, isPointEvent as isPointEventType, mergeFoods, parseFoods, toLocalInputValue as toLocalISO } from '../utils';
 import { saveLogWithUndo, saveLog } from '../services/logWrites';
 import { showToast, vibrate } from './Toast';
 import ModalPortal from './ModalPortal';
+import DraftField from './DraftField';
+import FoodInput from './FoodInput';
+import ReminderPanel, { NavigateToCare } from './ReminderPanel';
+import { ACTIVITY_LABELS } from '../constants';
+import { startActiveTimer, updateActiveTimer, clearActiveTimer } from '../services/timer';
+import { getFoodSummary, buildDailyStats } from '../services/stats';
 
 interface TrackerProps {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
+  onNavigate: NavigateToCare;
 }
 
-import { doc, setDoc, deleteDoc } from 'firebase/firestore';
-import { db } from '../services/firebase';
+import { deleteField, increment } from 'firebase/firestore';
+
+const FORGOTTEN_TIMER_SECONDS = 2 * 60 * 60;
 
 // Number keyboards' Done/Enter key closes the keyboard so the save button shows.
 const blurOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
   if (event.key === 'Enter') event.currentTarget.blur();
 };
 
-const Tracker: React.FC<TrackerProps> = ({ appState }) => {
+const Tracker: React.FC<TrackerProps> = ({ appState, onNavigate }) => {
   const [elapsed, setElapsed] = useState(0);
   const [showManualModal, setShowManualModal] = useState(false);
   
@@ -28,6 +37,8 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
   const [manualEndTime, setManualEndTime] = useState('');
   const [manualDetails, setManualDetails] = useState<LogEntry['details']>({ feedingType: 'bottle', foods: [] });
   const [quickSolidMl, setQuickSolidMl] = useState('');
+  const [quickFood, setQuickFood] = useState('');
+  const [manualFoodText, setManualFoodText] = useState('');
   const [quickUrineMl, setQuickUrineMl] = useState('');
   // Re-render every 30s so "X 分鐘前" labels and today's totals stay current.
   const [now, setNow] = useState(() => Date.now());
@@ -84,21 +95,20 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
     const timer = appState.activeTimer;
     if (!timer?.snoozeEndTime || !timer.pauseStartTime) return;
 
-    const resume = async () => {
-      const resumeTime = Math.max(Date.now(), timer.snoozeEndTime as number);
-      const { pauseStartTime, snoozeEndTime, ...runningTimer } = timer;
-      await setDoc(doc(db, 'system', 'activeTimer'), {
-        ...runningTimer,
-        ignoredDurationMs: (timer.ignoredDurationMs || 0) + (resumeTime - pauseStartTime)
-      });
-    };
+    // Count the pause as the five minutes that were promised, even if the phone
+    // was asleep when they ran out.
+    const resume = () => updateActiveTimer({
+      ignoredDurationMs: (timer.ignoredDurationMs || 0) + (timer.snoozeEndTime! - timer.pauseStartTime!),
+      pauseStartTime: deleteField(),
+      snoozeEndTime: deleteField()
+    });
 
     const remaining = timer.snoozeEndTime - Date.now();
     if (remaining <= 0) {
-      void resume();
+      resume();
       return;
     }
-    const timeoutId = window.setTimeout(() => void resume(), remaining);
+    const timeoutId = window.setTimeout(resume, remaining);
     return () => window.clearTimeout(timeoutId);
   }, [appState.activeTimer]);
 
@@ -111,15 +121,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
 
   // --- Firestore Actions ---
 
-  const startTimer = async (type: ActivityType) => {
+  const startTimer = (type: ActivityType) => {
     vibrate();
-    const newTimer = {
+    startActiveTimer({
       type,
       startTime: Date.now(),
       ignoredDurationMs: 0,
       details: type === 'feeding' ? { feedingType: 'bottle' } : {} // Default feeding to bottle
-    };
-    await setDoc(doc(db, 'system', 'activeTimer'), newTimer);
+    });
   };
 
   const logPointEvent = (type: ActivityType, message: string) => {
@@ -146,15 +155,17 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
       alert('請輸入 1 至 2000 ml 的副食份量');
       return;
     }
+    const foods = parseFoods(quickFood);
 
     const newLog: LogEntry = {
       id: generateId(),
       type: 'solids',
       startTime: Date.now(),
-      details: { amountMl }
+      details: { amountMl, ...(foods.length ? { foods } : {}) }
     };
-    saveLogWithUndo(newLog, `已記錄副食 ${amountMl}ml`);
+    saveLogWithUndo(newLog, `已記錄副食 ${amountMl}ml${foods.length ? ` · ${foods.join('、')}` : ''}`);
     setQuickSolidMl('');
+    setQuickFood('');
   };
 
   const quickLogDiaper = (diaperState: 'wet' | 'dirty' | 'mixed') => {
@@ -177,19 +188,26 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
     setQuickUrineMl('');
   };
 
-  const updateActiveDetails = async (updates: Partial<LogEntry['details']>) => {
-      if (!appState.activeTimer) return;
-      const updatedTimer = {
-          ...appState.activeTimer,
-          details: withoutUndefined({ ...appState.activeTimer.details, ...updates })
-      };
-      await setDoc(doc(db, 'system', 'activeTimer'), updatedTimer);
+  // What was typed on this phone but has not come back from Firestore yet, so
+  // pressing 完成 right after typing still saves it.
+  const pendingDetails = useRef<Partial<LogEntry['details']>>({});
+  useEffect(() => {
+    if (!appState.activeTimer) { pendingDetails.current = {}; return; }
+    const synced = appState.activeTimer.details;
+    (Object.keys(pendingDetails.current) as (keyof LogEntry['details'])[]).forEach(key => {
+      if (pendingDetails.current[key] === synced[key]) delete pendingDetails.current[key];
+    });
+  }, [appState.activeTimer]);
+
+  const updateActiveDetails = (updates: Partial<LogEntry['details']>) => {
+    if (!appState.activeTimer) return;
+    pendingDetails.current = { ...pendingDetails.current, ...updates };
+    updateActiveTimer(Object.fromEntries(
+      Object.entries(updates).map(([key, value]) => [`details.${key}`, value === undefined ? deleteField() : value as string | number])
+    ));
   };
 
-  const toLocalISO = (timestamp: number) => {
-    const d = new Date(timestamp);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  };
+  const isAmountAllowed = (amount: number | undefined) => amount === undefined || (amount >= 0 && amount <= 2000);
 
   const openActiveEditModal = () => {
       if (appState.activeTimer) {
@@ -210,121 +228,81 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
         return;
       }
 
-      const updatedTimer = {
-          ...appState.activeTimer,
-          startTime: newStart
-      };
       // Close right away; Firestore updates the screen from its local cache.
       setShowActiveEditModal(false);
-      setDoc(doc(db, 'system', 'activeTimer'), updatedTimer).catch(error => {
-        console.error(error);
-        showToast({ message: '同步失敗，請檢查網絡後再試', tone: 'error' });
-      });
+      updateActiveTimer({ startTime: newStart });
   };
 
-  const stopTimer = async () => {
-    if (!appState.activeTimer) return;
+  const stopTimer = () => {
+    const timer = appState.activeTimer;
+    if (!timer) return;
 
-    const { startTime, endTime, durationSeconds } = getFinishedTimerTimes(appState.activeTimer);
+    const details = withoutUndefined({ ...timer.details, ...pendingDetails.current });
+    if (!isAmountAllowed(details.amountMl)) {
+      alert('份量請輸入 0 至 2000 ml');
+      return;
+    }
 
+    const { startTime, endTime, durationSeconds } = getFinishedTimerTimes(timer);
     if (durationSeconds > 2) {
-      const newLog: LogEntry = {
-        id: generateId(),
-        type: appState.activeTimer.type,
+      saveLog({
+        // Same id on every phone, so both parents pressing 完成 makes one entry.
+        id: `timer-${timer.type}-${timer.startTime}`,
+        type: timer.type,
         startTime,
         endTime,
         durationSeconds,
-        details: appState.activeTimer.details
-      };
-      
-      saveLog(newLog);
-      await deleteDoc(doc(db, 'system', 'activeTimer'));
-      vibrate();
+        details
+      });
       const mins = Math.max(1, Math.round(durationSeconds / 60));
-      const label = newLog.type === 'feeding' ? '餵奶' : newLog.type === 'pumping' ? '擠奶' : '沖涼';
-      const amount = newLog.details?.amountMl ? ` · ${newLog.details.amountMl}ml` : '';
-      showToast({ message: `已記錄${label} ${mins} 分鐘${amount}` });
+      const amount = details.amountMl ? ` · ${details.amountMl}ml` : '';
+      vibrate();
+      showToast({ message: `已記錄${ACTIVITY_LABELS[timer.type]} ${mins} 分鐘${amount}` });
     } else {
-      // Just clear timer if too short
-      await deleteDoc(doc(db, 'system', 'activeTimer'));
+      showToast({ message: '少過 3 秒，冇儲存' });
     }
+    clearActiveTimer();
   };
 
-  const cancelTimer = async () => {
-    await deleteDoc(doc(db, 'system', 'activeTimer'));
+  const cancelTimer = () => {
+    const timer = appState.activeTimer;
+    if (!timer) return;
+    const restored = { ...timer, details: withoutUndefined({ ...timer.details, ...pendingDetails.current }) };
+    clearActiveTimer();
+    // 取消 sits right next to 完成, so make a slip recoverable.
+    showToast({ message: '已取消計時', actionLabel: '復原', onAction: () => startActiveTimer(restored), durationMs: 6000 });
   };
 
-  const togglePause = async () => {
-    if (!appState.activeTimer) return;
-    
+  const togglePause = () => {
+    const timer = appState.activeTimer;
+    if (!timer) return;
     const now = Date.now();
-    let updatedTimer;
-
-    if (appState.activeTimer.pauseStartTime) {
-        // RESUME
-        const pausedDuration = now - appState.activeTimer.pauseStartTime;
-        const { pauseStartTime, snoozeEndTime, ...runningTimer } = appState.activeTimer;
-        updatedTimer = {
-            ...runningTimer,
-            ignoredDurationMs: (appState.activeTimer.ignoredDurationMs || 0) + pausedDuration
-        };
-    } else {
-        // PAUSE
-        updatedTimer = {
-            ...appState.activeTimer,
-            pauseStartTime: now
-        };
-    }
-    await setDoc(doc(db, 'system', 'activeTimer'), updatedTimer);
+    updateActiveTimer(timer.pauseStartTime ? {
+      ignoredDurationMs: (timer.ignoredDurationMs || 0) + (now - timer.pauseStartTime),
+      pauseStartTime: deleteField(),
+      snoozeEndTime: deleteField()
+    } : { pauseStartTime: now });
   };
 
-  const handleSnooze = async () => {
-    if (!appState.activeTimer) return;
-    
+  // Pause for five minutes; the button reads 繼續 while that is running.
+  const handleSnooze = () => {
+    const timer = appState.activeTimer;
+    if (!timer) return;
+    if (timer.snoozeEndTime) { togglePause(); return; }
     const now = Date.now();
-    const SNOOZE_DURATION = 5 * 60 * 1000;
-    let updatedTimer;
-
-    if (appState.activeTimer.snoozeEndTime) {
-        // Resume from snooze
-        // Reuse togglePause logic essentially? No, snooze is special state.
-        // Actually UI calls togglePause if Snoozing.
-        // But here we handle switching TO Snooze.
-        // Only if currently snoozing we call THIS function? No.
-        // Logic below assumes switching TO snooze.
-        return; 
-    } 
-    
-    // Switch TO Snooze
-    if (appState.activeTimer.pauseStartTime) {
-        // Manually Paused -> Switch to Snooze
-        updatedTimer = {
-            ...appState.activeTimer,
-            snoozeEndTime: now + SNOOZE_DURATION
-        };
-    } else {
-        // Running -> Pause & Snooze
-        updatedTimer = {
-            ...appState.activeTimer,
-            pauseStartTime: now,
-            snoozeEndTime: now + SNOOZE_DURATION
-        };
-    }
-    await setDoc(doc(db, 'system', 'activeTimer'), updatedTimer);
+    updateActiveTimer({
+      snoozeEndTime: now + 5 * 60 * 1000,
+      ...(timer.pauseStartTime
+        ? { ignoredDurationMs: (timer.ignoredDurationMs || 0) + (now - timer.pauseStartTime), pauseStartTime: now }
+        : { pauseStartTime: now })
+    });
   };
 
-  const handleAddTime = async (minutes: number) => {
-    if (!appState.activeTimer) return;
-    const msToAdd = minutes * 60 * 1000;
-    const updatedTimer = {
-        ...appState.activeTimer,
-        addedDurationMs: (appState.activeTimer.addedDurationMs || 0) + msToAdd
-    };
-    await setDoc(doc(db, 'system', 'activeTimer'), updatedTimer);
-  };
+  // increment() so quick repeated taps all count.
+  const handleAddTime = (minutes: number) => updateActiveTimer({ addedDurationMs: increment(minutes * 60 * 1000) });
 
   const handleManualSubmit = () => {
-    const isPointEvent = manualType === 'diaper' || manualType === 'solids';
+    const isPointEvent = isPointEventType(manualType);
     if (!manualStartTime || (!isPointEvent && !manualEndTime)) {
       alert(isPointEvent ? '請選擇紀錄時間' : '請選擇開始及結束時間');
       return;
@@ -339,6 +317,11 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
     }
     if (!isPointEvent && (end as number) <= start) {
       alert('結束時間必須遲於開始時間');
+      return;
+    }
+
+    if (isFutureTime(start) || (end !== undefined && isFutureTime(end))) {
+      alert('時間不能遲於現在，請檢查日期同上午／下午');
       return;
     }
 
@@ -368,6 +351,8 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
       delete details.diaperState;
       delete details.urineMl;
       delete details.feedingType;
+      details.foods = mergeFoods(details.foods, manualFoodText);
+      if (!details.foods.length) delete details.foods;
     } else {
       delete details.amountMl;
       delete details.diaperState;
@@ -408,6 +393,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
     setManualTimesFor('feeding', toLocalISO(Date.now()));
     setManualType('feeding');
     setManualDetails({ feedingType: 'bottle', foods: [] }); // Default to bottle
+    setManualFoodText('');
     setShowManualModal(true);
   };
 
@@ -422,6 +408,16 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
       type === 'solids' ? { foods: [] } : {}
     );
   };
+
+  const ageMonths = getCompletedMonths(appState.babyProfile.birthDate, now);
+  const quickAmounts = useMemo(() => getQuickAmounts(appState.logs), [appState.logs]);
+  const recentFoods = useMemo(() => getFoodSummary(buildDailyStats(appState.logs, 10, Date.now())).map(food => food.name), [appState.logs]);
+  // Teeth need brushing morning and night.
+  const mouthTarget = ageMonths >= 6 ? 2 : 1;
+  const lastFeed = lastActivities.feeding;
+  const nextFeedAt = lastFeed && appState.reminders.feeding > 0
+    ? (lastFeed.endTime || lastFeed.startTime) + appState.reminders.feeding * 60 * 1000
+    : null;
 
   if (appState.activeTimer) {
     const isFeeding = appState.activeTimer.type === 'feeding';
@@ -464,7 +460,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
           
           {isSnoozed && (
              <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-[10px] font-bold text-white shadow-sm tracking-wider uppercase bg-amber-500 animate-bounce whitespace-nowrap z-10">
-                Resuming Soon
+                即將繼續
              </div>
           )}
         </div>
@@ -480,11 +476,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
               <button 
                 onClick={openActiveEditModal}
                 className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
-                aria-label="Edit Start Time"
+                aria-label="編輯開始時間"
               >
                   <PencilIcon className="w-5 h-5" />
               </button>
           </div>
+          {!isPaused && elapsed > FORGOTTEN_TIMER_SECONDS && (
+            <p role="alert" className="mt-2 text-sm font-bold text-amber-700 dark:text-amber-400">計咗好耐，係咪唔記得撳「完成」？可以撳鉛筆改開始時間。</p>
+          )}
           {isSnoozed && <div className="text-sm text-amber-600 dark:text-amber-400 mt-2 font-bold animate-pulse">5分鐘後自動繼續</div>}
         </div>
 
@@ -492,12 +491,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
         {!isFeeding && (
           <div className="w-full max-w-sm space-y-2">
              <label className="text-xs font-bold text-slate-400 uppercase ml-1">備註</label>
-             <textarea
+             <DraftField
+               multiline
+               ariaLabel="備註"
                className="w-full p-3 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:ring-2 focus:ring-pink-500 outline-none resize-none text-slate-700 dark:text-slate-200 bg-white/50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 transition-colors"
                placeholder="新增備註..."
-               value={appState.activeTimer.details?.notes || ''}
-               onChange={(e) => updateActiveDetails({ notes: e.target.value })}
-               rows={2}
+               value={appState.activeTimer.details.notes || ''}
+               onDraft={text => { pendingDetails.current.notes = text; }}
+               onCommit={text => updateActiveDetails({ notes: text })}
              />
           </div>
         )}
@@ -562,22 +563,23 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
               </div>
               <div className="flex flex-col items-center space-y-3">
                   <div className="flex items-center justify-center space-x-2">
-                    <input 
-                      type="number" 
-                      inputMode="decimal"
-                      pattern="[0-9]*"
-                      placeholder="ml" 
-                      enterKeyHint="done"
-                      value={appState.activeTimer.details?.amountMl || ''}
+                    <DraftField
+                      ariaLabel="餵奶份量（ml）"
+                      placeholder="ml"
+                      value={appState.activeTimer.details.amountMl ? String(appState.activeTimer.details.amountMl) : ''}
                       className="w-24 p-2 border border-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:text-white rounded-lg text-center font-mono text-lg"
-                      onChange={(e) => updateActiveDetails({ amountMl: parseMlInput(e.target.value), feedingType: 'bottle' })}
-                      onKeyDown={blurOnEnter}
+                      inputProps={{ type: 'number', inputMode: 'numeric', enterKeyHint: 'done', onKeyDown: blurOnEnter }}
+                      onDraft={text => { pendingDetails.current.amountMl = parseMlInput(text); }}
+                      onCommit={text => {
+                        const amountMl = parseMlInput(text);
+                        if (isAmountAllowed(amountMl)) updateActiveDetails({ amountMl, feedingType: 'bottle' });
+                      }}
                     />
                     <span className="text-slate-500 dark:text-slate-400 font-medium">ml</span>
                   </div>
                   {/* Quick Select Buttons */}
                   <div className="flex flex-wrap justify-center gap-2">
-                      {[110, 140, 170, 200].map(amt => (
+                      {quickAmounts.map(amt => (
                           <button 
                               key={amt}
                               onClick={() => updateActiveDetails({ amountMl: amt, feedingType: 'bottle' })}
@@ -721,8 +723,8 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
         <div className="flex min-w-0 items-center gap-3">
           <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-pink-100 to-indigo-100 text-2xl shadow-sm dark:from-pink-950/60 dark:to-indigo-950/60">👶</div>
           <div className="min-w-0">
-            <p className="page-eyebrow">今日概覽</p>
-            <p className="truncate text-lg font-black tracking-tight text-slate-800 dark:text-slate-100">{appState.babyProfile.name} 的照顧</p>
+            <p className="page-eyebrow">{(appState.sharedLoaded && formatAge(appState.babyProfile.birthDate, now)) || '今日概覽'}</p>
+            <p className="truncate text-lg font-black tracking-tight text-slate-800 dark:text-slate-100">{appState.sharedLoaded ? appState.babyProfile.name : '寶寶'} 的照顧</p>
           </div>
         </div>
         <button 
@@ -732,6 +734,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
           + 補登紀錄
         </button>
       </div>
+
+      {!appState.logsLoaded && (
+        <p role="status" className="flex items-center justify-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400">
+          <span className="spinner spinner--small" aria-hidden="true" />載入緊紀錄…
+        </p>
+      )}
+
+      <ReminderPanel appState={appState} summary={summary} now={now} onNavigate={onNavigate} />
 
       {/* Last Activity Dashboard */}
       <div className="grid grid-cols-2 gap-2">
@@ -747,9 +757,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
              <span className="block text-[11px] font-bold text-slate-500 dark:text-slate-400">
                今日 {dailyFeedingCount}次 / {dailyFoodTotals.feedingMl}ml
              </span>
-             <span className="mt-0.5 block text-[10px] font-black text-emerald-600 dark:text-emerald-400">
+             <span className="mt-0.5 block text-[10px] font-black text-emerald-700 dark:text-emerald-400">
                總食量 {dailyFoodTotals.totalMl}ml（奶＋副食）
              </span>
+             {nextFeedAt && nextFeedAt > now && (
+               <span className="mt-0.5 block text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                 下次約 {format(nextFeedAt, 'HH:mm')}
+               </span>
+             )}
            </div>
         </div>
         
@@ -878,15 +893,15 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                    </span>
                </button>
                <button
-                   onClick={() => logPointEvent('clean_mouth', '已記錄清潔口腔')}
-                   className={`py-2 px-3 rounded-xl text-[13px] font-black transition-all flex justify-between items-center active:scale-95 shadow-sm ${dailyMouthCount >= 1 ? 'bg-teal-500 text-white shadow-teal-200 dark:shadow-none' : 'bg-teal-50 dark:bg-teal-900/30 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300'}`}
+                   onClick={() => logPointEvent('clean_mouth', ageMonths >= 6 ? '已記錄刷牙' : '已記錄清潔口腔')}
+                   className={`py-2 px-3 rounded-xl text-[13px] font-black transition-all flex justify-between items-center active:scale-95 shadow-sm ${dailyMouthCount >= mouthTarget ? 'bg-teal-500 text-white shadow-teal-200 dark:shadow-none' : 'bg-teal-50 dark:bg-teal-900/30 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300'}`}
                >
                    <span className="flex items-center space-x-1.5">
                        <span className="text-lg">🦷</span>
-                       <span>清潔口腔</span>
+                       <span>{ageMonths >= 6 ? '刷牙' : '清潔口腔'}</span>
                    </span>
-                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${dailyMouthCount >= 1 ? 'bg-white/20 text-white' : 'bg-teal-200/50 dark:bg-teal-800 text-teal-800 dark:text-teal-200'}`}>
-                       {dailyMouthCount} / 1
+                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${dailyMouthCount >= mouthTarget ? 'bg-white/20 text-white' : 'bg-teal-200/50 dark:bg-teal-800 text-teal-800 dark:text-teal-200'}`}>
+                       {dailyMouthCount} / {mouthTarget}
                    </span>
                </button>
             </div>
@@ -898,6 +913,14 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
              <p className="text-xs font-black text-orange-800 dark:text-orange-300">🥣 快速記錄副食</p>
              <span className="text-[11px] font-bold text-orange-700/70 dark:text-orange-300/70">今日 {dailyVolumeTotals.solidsMl}ml</span>
            </div>
+           <input
+             type="text"
+             value={quickFood}
+             onChange={event => setQuickFood(event.target.value)}
+             aria-label="食咗咩，可選填"
+             placeholder="食咗咩（可選填，例如：南瓜、魚）"
+             className="mb-2 min-h-11 w-full rounded-xl border border-orange-200 bg-white px-3 text-base font-bold text-slate-800 placeholder:text-sm placeholder:font-medium placeholder:text-slate-400 dark:border-orange-900 dark:bg-slate-900 dark:text-white"
+           />
            <div className="flex gap-2">
              <label className="relative min-w-0 flex-1">
                <span className="sr-only">副食份量</span>
@@ -1059,7 +1082,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                       if (!isNaN(val) && val > 0) {
                                         const end = new Date(manualEndTime).getTime();
                                         const newStart = end - val * 60 * 1000;
-                                        setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                        setManualStartTime(toLocalISO(newStart));
                                         e.currentTarget.value = '';
                                       }
                                     }
@@ -1073,7 +1096,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                     if (!isNaN(val) && val > 0) {
                                       const end = new Date(manualEndTime).getTime();
                                       const newStart = end - val * 60 * 1000;
-                                      setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                      setManualStartTime(toLocalISO(newStart));
                                       input.value = '';
                                     }
                                   }}
@@ -1089,7 +1112,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                           onClick={() => {
                                               const end = new Date(manualEndTime).getTime();
                                               const newStart = end - mins * 60 * 1000;
-                                              setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                              setManualStartTime(toLocalISO(newStart));
                                           }}
                                           className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 transition-all h-9 flex items-center justify-center"
                                       >
@@ -1121,54 +1144,16 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                             <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-xs font-bold text-slate-400">ml</span>
                           </div>
                         </div>
-                        <div className="space-y-2">
-                             <div className="flex flex-wrap gap-2 mb-2">
-                                {manualDetails.foods && manualDetails.foods.map((food, i) => (
-                                    <span key={i} className="bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 px-2 py-1 rounded-lg text-xs font-bold flex items-center gap-1">
-                                        {food}
-                                        <button 
-                                            onClick={() => setManualDetails(p => ({ ...p, foods: p.foods?.filter((_, idx) => idx !== i) }))}
-                                            className="hover:text-orange-900 dark:hover:text-orange-100"
-                                        >
-                                            ×
-                                        </button>
-                                    </span>
-                                ))}
-                             </div>
-                             <div className="flex gap-2">
-                                <input
-                                    type="text"
-                                    placeholder="新增食物 (如: '紅蘿蔔')"
-                                    className="flex-1 p-2 border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-white rounded-lg text-sm"
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                            const val = e.currentTarget.value.trim();
-                                            if (val) {
-                                                setManualDetails(p => ({ ...p, foods: [...(p.foods || []), val] }));
-                                                e.currentTarget.value = '';
-                                            }
-                                        }
-                                    }}
-                                />
-                                <button
-                                    onClick={(e) => {
-                                        const input = e.currentTarget.previousElementSibling as HTMLInputElement;
-                                        const val = input.value.trim();
-                                        if (val) {
-                                            setManualDetails(p => ({ ...p, foods: [...(p.foods || []), val] }));
-                                            input.value = '';
-                                        }
-                                    }}
-                                    className="px-3 py-2 bg-orange-500 text-white rounded-lg font-bold text-sm"
-                                >
-                                    新增
-                                </button>
-                             </div>
-                             <p className="text-[10px] text-slate-400">按 Enter 可新增多項</p>
-                        </div>
+                        <FoodInput
+                          foods={manualDetails.foods}
+                          text={manualFoodText}
+                          onFoods={foods => setManualDetails(previous => ({ ...previous, foods }))}
+                          onText={setManualFoodText}
+                          suggestions={recentFoods}
+                        />
 
                         <div className="space-y-1">
-                           <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">反應?</label>
+                           <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">有冇反應？</label>
                            <input 
                              type="text"
                              placeholder="如: 紅疹, 脹氣 (選填)"
@@ -1221,7 +1206,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                       if (!isNaN(val) && val > 0) {
                                         const end = new Date(manualEndTime).getTime();
                                         const newStart = end - val * 60 * 1000;
-                                        setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                        setManualStartTime(toLocalISO(newStart));
                                         e.currentTarget.value = '';
                                       }
                                     }
@@ -1235,7 +1220,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                     if (!isNaN(val) && val > 0) {
                                       const end = new Date(manualEndTime).getTime();
                                       const newStart = end - val * 60 * 1000;
-                                      setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                      setManualStartTime(toLocalISO(newStart));
                                       input.value = '';
                                     }
                                   }}
@@ -1251,7 +1236,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                           onClick={() => {
                                               const end = new Date(manualEndTime).getTime();
                                               const newStart = end - mins * 60 * 1000;
-                                              setManualStartTime(new Date(newStart - new Date(newStart).getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                                              setManualStartTime(toLocalISO(newStart));
                                           }}
                                           className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-full text-xs font-bold text-slate-600 dark:text-slate-300 transition-all h-9 flex items-center justify-center"
                                       >
@@ -1280,7 +1265,7 @@ const Tracker: React.FC<TrackerProps> = ({ appState }) => {
                                   </div>
                                    {/* Quick Select Buttons */}
                                    <div className="flex flex-wrap justify-center gap-2">
-                                        {[110, 140, 170, 200].map(amt => (
+                                        {quickAmounts.map(amt => (
                                             <button 
                                                 key={amt}
                                                 onClick={() => setManualDetails(p => ({ ...p, amountMl: amt, feedingType: 'bottle' }))}

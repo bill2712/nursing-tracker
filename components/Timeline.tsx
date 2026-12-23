@@ -1,8 +1,8 @@
-import React from 'react';
-import { format, differenceInMinutes } from 'date-fns';
-import { LogEntry } from '../types';
-import { formatDuration } from '../utils';
-import { MilkIcon, BabyIcon, PumpIcon, FoodIcon, DropletIcon, ColicIcon } from './Icons';
+import React, { useMemo } from 'react';
+import { format } from 'date-fns';
+import { ActivityType, LogEntry } from '../types';
+import { ACTIVITY_LABELS } from '../constants';
+import { layoutTimeline } from '../services/timelineLayout';
 
 interface TimelineProps {
   logs: LogEntry[];
@@ -10,102 +10,58 @@ interface TimelineProps {
   onEdit: (log: LogEntry) => void;
 }
 
+const HOURS = Array.from({ length: 23 }, (_, i) => i + 1);
+
+const BLOCK_STYLES: Record<ActivityType, string> = {
+  feeding: 'bg-pink-200 text-pink-900 dark:bg-pink-900/70 dark:text-pink-100',
+  sleep: 'bg-indigo-200 text-indigo-900 dark:bg-indigo-900/70 dark:text-indigo-100',
+  diaper: 'bg-emerald-200 text-emerald-900 dark:bg-emerald-900/70 dark:text-emerald-100',
+  pumping: 'bg-cyan-200 text-cyan-900 dark:bg-cyan-900/70 dark:text-cyan-100',
+  colic: 'bg-rose-200 text-rose-900 dark:bg-rose-900/70 dark:text-rose-100',
+  solids: 'bg-orange-200 text-orange-900 dark:bg-orange-900/70 dark:text-orange-100',
+  clear_snot: 'bg-sky-200 text-sky-900 dark:bg-sky-900/70 dark:text-sky-100',
+  clean_mouth: 'bg-teal-200 text-teal-900 dark:bg-teal-900/70 dark:text-teal-100'
+};
+
+const DIAPER_LABELS: Record<string, string> = { wet: '濕片', dirty: '便便', mixed: '濕＋便' };
+
+const describe = (log: LogEntry) => {
+  const { amountMl, diaperState, foods } = log.details;
+  const name = log.type === 'diaper' ? DIAPER_LABELS[diaperState || ''] || '換片' : ACTIVITY_LABELS[log.type];
+  return [format(log.startTime, 'HH:mm'), name, amountMl ? `${amountMl}ml` : '', foods?.join('、') || ''].filter(Boolean).join(' ');
+};
+
 const Timeline: React.FC<TimelineProps> = ({ logs, dayString, onEdit }) => {
-  const hours = Array.from({ length: 25 }, (_, i) => i); // 0 to 24
-
-  const getPosition = (log: LogEntry) => {
-    const start = new Date(log.startTime);
-    // Force local midnight for the visual timeline anchor
-    const dayStart = new Date(dayString + 'T00:00:00');
-    
-    // Calculate minutes from start of day
-    let startMinutes = differenceInMinutes(start, dayStart);
-    
-    // Handle logs that might be slightly before midnight due to precision or timezone edge cases
-    if (startMinutes < 0) startMinutes = 0;
-    
-    let duration = log.durationSeconds ? log.durationSeconds / 60 : 15; // default 15m for point events
-    if (log.type === 'diaper' || log.type === 'solids') duration = 10; // smaller for instant events
-
-    const top = (startMinutes / 1440) * 100;
-    const height = (duration / 1440) * 100;
-
-    return { top: `${top}%`, height: `${Math.max(height, 1.5)}%` }; // Min height 1.5% (~20 mins visual)
-  };
-
-  // We rely on the parent to pass the correct logs for the day.
-  // Filtering again here can cause timezone issues if new Date(date) shifts the day.
-  const dayLogs = logs;
+  const blocks = useMemo(() => layoutTimeline(logs, new Date(`${dayString}T00:00:00`).getTime()), [logs, dayString]);
 
   return (
-    <div className="ui-card relative flex h-[960px] overflow-hidden">
-       {/* Time Axis */}
-       <div className="w-12 flex-shrink-0 border-r border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-[10px] text-slate-400 font-medium relative select-none">
-          {hours.map(h => (
-              <div key={h} className="absolute w-full text-center" style={{ top: `${(h / 24) * 100}%`, transform: 'translateY(-50%)' }}>
-                  {h}:00
-              </div>
-          ))}
-       </div>
-
-       {/* Grid Lines */}
-       <div className="absolute inset-0 left-12 pointer-events-none">
-           {hours.map(h => (
-               <div key={h} className="absolute w-full border-t border-slate-100 dark:border-slate-800/50" style={{ top: `${(h / 24) * 100}%` }} />
-           ))}
-       </div>
-       
-       {/* Events */}
-       <div className="flex-1 relative ml-1">
-           {dayLogs.map(log => {
-               const pos = getPosition(log);
-               let bgColor = 'bg-slate-200';
-               let textColor = 'text-slate-600';
-               
-               if (log.type === 'feeding') { bgColor = 'bg-pink-200 dark:bg-pink-900/60'; textColor = 'text-pink-800 dark:text-pink-200'; }
-               else if (log.type === 'sleep') { bgColor = 'bg-indigo-200 dark:bg-indigo-900/60'; textColor = 'text-indigo-800 dark:text-indigo-200'; }
-               else if (log.type === 'diaper') { bgColor = 'bg-emerald-200 dark:bg-emerald-900/60'; textColor = 'text-emerald-800 dark:text-emerald-200'; }
-               else if (log.type === 'pumping') { bgColor = 'bg-cyan-200 dark:bg-cyan-900/60'; textColor = 'text-cyan-800 dark:text-cyan-200'; }
-               else if (log.type === 'colic') { bgColor = 'bg-rose-200 dark:bg-rose-900/60'; textColor = 'text-rose-800 dark:text-rose-200'; }
-               else if (log.type === 'solids') { bgColor = 'bg-orange-200 dark:bg-orange-900/60'; textColor = 'text-orange-800 dark:text-orange-200'; }
-               else if (log.type === 'clear_snot') { bgColor = 'bg-sky-200 dark:bg-sky-900/60'; textColor = 'text-sky-800 dark:text-sky-200'; }
-               else if (log.type === 'clean_mouth') { bgColor = 'bg-teal-200 dark:bg-teal-900/60'; textColor = 'text-teal-800 dark:text-teal-200'; }
-
-               return (
-                   <div 
-                       key={log.id}
-                       onClick={() => onEdit(log)}
-                       className={`absolute left-1 right-1 rounded-md ${bgColor} ${textColor} border border-white/20 shadow-sm cursor-pointer hover:brightness-95 transition-all z-10 overflow-hidden px-2 py-1 flex items-start gap-2`}
-                       style={{ top: pos.top, height: pos.height }}
-                   >
-                        <div className="mt-0.5 opacity-70">
-                            {log.type === 'feeding' && <MilkIcon className="w-3 h-3" />}
-                            {log.type === 'sleep' && <DropletIcon className="w-3 h-3" />}
-                            {log.type === 'diaper' && <BabyIcon className="w-3 h-3" />}
-                            {log.type === 'pumping' && <PumpIcon className="w-3 h-3" />}
-                            {log.type === 'colic' && <ColicIcon className="w-3 h-3" />}
-                            {log.type === 'solids' && <FoodIcon className="w-3 h-3" />}
-                            {log.type === 'clear_snot' && <DropletIcon className="w-3 h-3" />}
-                            {log.type === 'clean_mouth' && <BabyIcon className="w-3 h-3" />}
-                        </div>
-                        <div className="text-[10px] font-bold leading-tight truncate">
-                            {format(new Date(log.startTime), 'HH:mm')}
-                            {log.endTime && ` - ${format(new Date(log.endTime), 'HH:mm')}`}
-                            <span className="font-normal opacity-80 block truncate">
-                                {log.type === 'feeding' && (
-                                  (log.details.side === 'left' ? '左' : (log.details.side === 'right' ? '右' : (log.details.side === 'both' ? '雙邊' : log.details.side))) || 
-                                  (log.details.feedingType === 'nursing' ? '親餵' : (log.details.feedingType === 'bottle' ? '瓶餵' : log.details.feedingType))
-                                )}
-                                {log.type === 'sleep' && formatDuration(log.durationSeconds || 0)}
-                                {log.type === 'solids' && log.details.amountMl ? `${log.details.amountMl}ml` : ''}
-                                {log.type === 'diaper' && log.details.urineMl ? `尿量 ${log.details.urineMl}ml` : ''}
-                                {log.details.notes}
-                            </span>
-                        </div>
-                   </div>
-               );
-           })}
-       </div>
+    <div className="ui-card relative flex h-[1200px] overflow-hidden">
+      <div className="relative w-12 shrink-0 select-none border-r border-slate-100 bg-slate-50 text-[11px] font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
+        {HOURS.map(hour => (
+          <div key={hour} className="absolute w-full -translate-y-1/2 text-center" style={{ top: `${hour / 24 * 100}%` }}>{hour}:00</div>
+        ))}
+      </div>
+      <div className="relative flex-1">
+        {HOURS.map(hour => (
+          <div key={hour} className="pointer-events-none absolute w-full border-t border-slate-100 dark:border-slate-800/50" style={{ top: `${hour / 24 * 100}%` }} />
+        ))}
+        {blocks.map(({ log, start, length, lane, lanes }) => (
+          <button
+            key={log.id}
+            onClick={() => onEdit(log)}
+            aria-label={`編輯 ${describe(log)}`}
+            className={`absolute overflow-hidden rounded-md border border-white/60 px-1.5 text-left text-[11px] font-bold leading-[19px] dark:border-slate-950/60 ${BLOCK_STYLES[log.type]}`}
+            style={{
+              top: `${start / 1440 * 100}%`,
+              height: `${length / 1440 * 100}%`,
+              left: `calc(${lane / lanes * 100}% + 3px)`,
+              width: `calc(${100 / lanes}% - 6px)`
+            }}
+          >
+            <span className="block truncate">{describe(log)}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 };

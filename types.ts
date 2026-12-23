@@ -41,11 +41,12 @@ export interface LogEntry {
 }
 
 export interface ReminderConfig {
-  enabled: boolean;
-  feeding: number; // minutes, 0 disabled
-  sleep: number; // minutes
-  diaper: number; // minutes
-  lastNotified: Record<string, number>; // timestamp of last notification
+  enabled: boolean; // system notifications; the home screen list always shows
+  feeding: number; // minutes since the last feed, 0 disabled
+  diaper: number; // minutes since the last change, 0 disabled
+  bathDays: number; // days since the last bath, 0 disabled
+  quietNight: boolean; // no reminders between 22:00 and 07:00
+  lastNotified: Record<string, number>; // due time already shown as a system notification
 }
 
 export interface ActiveTimer {
@@ -58,15 +59,13 @@ export interface ActiveTimer {
   addedDurationMs?: number; // Manually added time in ms
 }
 
-export interface SleepGoal {
-  hours: number;
-  minutes: number;
-}
-
 export interface Vaccine {
   id: string;
   name: string;
   ageMonths: number; // 0 for birth
+  maxAgeMonths?: number; // too old for this dose after this age, so stop reminding
+  optional?: boolean; // listed, but never reminded about
+  seasonal?: boolean; // yearly flu shot
   completed: boolean;
   date?: number;
   notes?: string;
@@ -101,7 +100,6 @@ export interface AppState {
   logs: LogEntry[];
   activeTimer: ActiveTimer | null;
   reminders: ReminderConfig;
-  sleepGoal: SleepGoal;
   darkMode: boolean;
   growth: GrowthEntry[];
   babyProfile: BabyProfile;
@@ -110,8 +108,9 @@ export interface AppState {
     milestones: Milestone[];
   };
   completedChecklistItems: string[];
+  // False until the first data arrives. Saving lists before then would write
+  // the built-in defaults over what is stored.
+  logsLoaded: boolean;
+  sharedLoaded: boolean;
 }
 
-export interface TimerDisplayProps {
-  startTime: number;
-}

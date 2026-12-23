@@ -279,6 +279,21 @@
     font-weight: 800;
   }
 
+  .status-banner {
+    padding: 0.4rem 1rem;
+    background: #fef3c7;
+    color: #78350f;
+    font-size: 0.78rem;
+    font-weight: 800;
+    text-align: center;
+  }
+
+  .status-banner--error {
+    min-height: 2.5rem;
+    background: #be123c;
+    color: #ffffff;
+  }
+
   /* Scrollable middle of a sheet; header and footer stay put. */
   .modal-body {
     flex: 1 1 auto;
@@ -401,6 +416,12 @@
     border-top-color: var(--app-brand);
     border-radius: 999px;
     animation: spin 700ms linear infinite;
+  }
+
+  .spinner--small {
+    width: 1rem;
+    height: 1rem;
+    border-width: 2px;
   }
 
   .login-page {

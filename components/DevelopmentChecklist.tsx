@@ -1,33 +1,34 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { AppState } from '../types';
 import { DEVELOPMENT_DATA } from '../data/developmentData';
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../services/firebase';
+import { setChecklistItem } from '../services/sharedState';
+import { getCompletedMonths } from '../utils';
 
 interface DevelopmentChecklistProps {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
 }
 
-const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState, setAppState }) => {
-  const [selectedMonth, setSelectedMonth] = useState<number>(0);
+const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState }) => {
+  // Opens at the baby's age; a tapped month wins after that.
+  const age = getCompletedMonths(appState.babyProfile.birthDate);
+  const currentMonth = [...DEVELOPMENT_DATA].reverse().find(d => d.month <= age)?.month ?? 0;
+  const [pickedMonth, setSelectedMonth] = useState<number | null>(null);
+  const selectedMonth = pickedMonth ?? currentMonth;
+  const selectedChip = useRef<HTMLButtonElement>(null);
+  useEffect(() => { selectedChip.current?.scrollIntoView({ inline: 'center', block: 'nearest' }); }, [selectedMonth]);
 
   const completedItems = appState.completedChecklistItems || [];
 
-  const handleToggle = async (id: string) => {
-    const currentCompleted = appState.completedChecklistItems || [];
-    const newCompleted = currentCompleted.includes(id)
-      ? currentCompleted.filter(itemId => itemId !== id)
-      : [...currentCompleted, id];
-      
-    await setDoc(doc(db, 'system', 'sharedState'), { completedChecklistItems: newCompleted }, { merge: true });
-  };
+  const handleToggle = (id: string) => setChecklistItem(id, !completedItems.includes(id));
 
   const currentData = useMemo(() => {
     return DEVELOPMENT_DATA.find(d => d.month === selectedMonth) || DEVELOPMENT_DATA[0];
   }, [selectedMonth]);
 
-  const calculateProgress = (items: any[]) => {
+  // Warning signs are things to watch for, not things to complete.
+  const calculateProgress = (all: any[]) => {
+    const items = all.filter(item => !item.id.includes('warn'));
     if (items.length === 0) return 0;
     const completed = items.filter(item => completedItems.includes(item.id)).length;
     return Math.round((completed / items.length) * 100);
@@ -43,7 +44,7 @@ const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState, s
             <span className="text-xl">{icon}</span>
             <span className={`font-bold ${textColor}`}>{title}</span>
           </div>
-          <span className="text-xs font-bold text-slate-500 bg-white/50 px-2 py-1 rounded-full">
+          <span className="text-xs font-bold text-slate-600 bg-white/50 dark:bg-slate-800 dark:text-slate-300 px-2 py-1 rounded-full">
             {calculateProgress(items)}%
           </span>
         </div>
@@ -103,20 +104,22 @@ const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState, s
     <div className="page-shell flex flex-col h-full">
       {/* Month Selector Header */}
       <div className="bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 pb-2 pt-4 px-4 shrink-0 z-10 sticky top-0 shadow-sm">
-        <p className="page-eyebrow px-1">Development</p>
+        <p className="page-eyebrow px-1">按年齡睇</p>
         <h1 className="page-title mb-4 mt-1 px-1">成長發展</h1>
         
         <div className="flex overflow-x-auto no-scrollbar gap-2 pb-2 -mx-2 px-2 snap-x">
           {DEVELOPMENT_DATA.map(data => (
             <button
               key={data.month}
+              ref={selectedMonth === data.month ? selectedChip : undefined}
+              aria-pressed={selectedMonth === data.month}
               onClick={() => setSelectedMonth(data.month)}
               className={`snap-start shrink-0 px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap
                 ${selectedMonth === data.month 
                   ? 'bg-indigo-500 text-white shadow-md shadow-indigo-200 dark:shadow-none' 
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}`}
             >
-              {data.month === 0 ? '初生' : `${data.month}個月`}
+              {data.month === 0 ? '初生' : `${data.month}個月`}{appState.sharedLoaded && data.month === currentMonth ? ' · 而家' : ''}
             </button>
           ))}
         </div>
@@ -130,7 +133,7 @@ const DevelopmentChecklist: React.FC<DevelopmentChecklistProps> = ({ appState, s
         </div>
 
         {/* Categories */}
-        {renderSection("能力與表現 (好與壞)", currentData.abilities, "✨", "bg-amber-50 dark:bg-amber-900/10", "text-amber-800 dark:text-amber-500")}
+        {renderSection("能力與表現", currentData.abilities, "✨", "bg-amber-50 dark:bg-amber-900/10", "text-amber-800 dark:text-amber-500")}
         {renderSection("每日互動與運動", currentData.exercises, "🏃‍♂️", "bg-emerald-50 dark:bg-emerald-900/10", "text-emerald-800 dark:text-emerald-500")}
         {renderSection("照顧指南", currentData.careTasks, "❤️", "bg-rose-50 dark:bg-rose-900/10", "text-rose-800 dark:text-rose-400")}
       </div>

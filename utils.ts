@@ -1,8 +1,50 @@
-import { format, differenceInMinutes, differenceInCalendarDays, startOfDay, startOfWeek } from 'date-fns';
+import { format, differenceInMinutes, differenceInCalendarDays, intervalToDuration, startOfDay, startOfWeek } from 'date-fns';
 import { ActiveTimer, ActivityType, LogEntry } from './types';
+import { ACTIVITY_LABELS } from './constants';
 
 export const generateId = (): string => {
   return Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
+};
+
+// Events that happen at one moment, so they have no end time.
+const POINT_EVENTS: ActivityType[] = ['diaper', 'solids', 'clear_snot', 'clean_mouth'];
+export const isPointEvent = (type: ActivityType): boolean => POINT_EVENTS.includes(type);
+
+// A minute of slack covers clocks that differ slightly between phones.
+export const isFutureTime = (timestamp: number, now: number = Date.now()): boolean => timestamp > now + 60 * 1000;
+
+// Stored logs can be incomplete (old versions, imported files). One bad entry
+// used to blank the whole app, so clean them on the way in. Null = unusable.
+export const normalizeLog = (id: unknown, data: any): LogEntry | null => {
+  if (!data || typeof data !== 'object' || !(data.type in ACTIVITY_LABELS)) return null;
+  if (typeof data.startTime !== 'number' || !Number.isFinite(data.startTime)) return null;
+  const details = data.details && typeof data.details === 'object' && !Array.isArray(data.details) ? { ...data.details } : {};
+  if (details.foods !== undefined && !Array.isArray(details.foods)) delete details.foods;
+  const log: LogEntry = { ...data, id: String(id), details };
+  if (typeof log.endTime !== 'number' || !Number.isFinite(log.endTime)) delete log.endTime;
+  if (typeof log.durationSeconds !== 'number' || !Number.isFinite(log.durationSeconds)) delete log.durationSeconds;
+  return log;
+};
+
+// "南瓜，三文魚" -> ['南瓜', '三文魚']
+export const parseFoods = (text: string): string[] =>
+  text.split(/[,，、;；\n]+/).map(food => food.trim()).filter(Boolean);
+
+export const mergeFoods = (current: string[] | undefined, text: string): string[] =>
+  Array.from(new Set([...(current || []), ...parseFoods(text)]));
+
+export const toLocalInputValue = (timestamp: number): string => format(timestamp, "yyyy-MM-dd'T'HH:mm");
+
+// Buttons for the amounts this baby actually drinks lately, topped up with defaults.
+export const getQuickAmounts = (logs: LogEntry[], defaults = [110, 140, 170, 200], count = 4): number[] => {
+  const uses = new Map<number, number>();
+  logs.filter(log => log.type === 'feeding').slice(0, 40).forEach(log => {
+    const amount = normalizeMl(log.details.amountMl);
+    if (amount) uses.set(amount, (uses.get(amount) || 0) + 1);
+  });
+  const common = Array.from(uses.entries()).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).map(([amount]) => amount);
+  const fallback = [...defaults].reverse().filter(amount => !common.includes(amount));
+  return [...common, ...fallback].slice(0, count).sort((a, b) => a - b);
 };
 
 export const formatDuration = (seconds: number): string => {
@@ -151,6 +193,8 @@ export const getTrackerSummary = (logs: LogEntry[], now: number = Date.now()): T
   };
 
   for (const log of logs) {
+    // A mistyped future time must not count as the latest feed.
+    if (isFutureTime(log.startTime, now)) continue;
     if (log.type === 'feeding' || log.type === 'sleep' || log.type === 'diaper' || log.type === 'solids') {
       const previous = summary.lastActivities[log.type];
       if (!previous || log.startTime > previous.startTime) summary.lastActivities[log.type] = log;
@@ -207,34 +251,32 @@ export const downloadFile = (content: string, filename: string, type: string) =>
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // iPhone reads the file after the click returns, so don't free it right away.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
 
-export const exportToCSV = (logs: LogEntry[], columns?: ExportColumn[]) => {
-  // Default columns if not provided
-  const defCols: ExportColumn[] = [
-    { key: 'id', label: 'ID', enabled: true, value: (l) => l.id },
-    { key: 'type', label: '類型', enabled: true, value: (l) => {
-        const map: Record<string, string> = { feeding: '餵奶', sleep: '睡眠', diaper: '換片', pumping: '擠奶', solids: '副食品', colic: 'Colic', clear_snot: '清鼻涕', clean_mouth: '清潔口腔' };
-        return map[l.type] || l.type;
-    }},
-    { key: 'start', label: '開始時間', enabled: true, value: (l) => format(new Date(l.startTime), 'yyyy-MM-dd HH:mm:ss') },
-    { key: 'end', label: '結束時間', enabled: true, value: (l) => l.endTime ? format(new Date(l.endTime), 'yyyy-MM-dd HH:mm:ss') : '' },
-    { key: 'duration', label: '持續時間 (秒)', enabled: true, value: (l) => (l.durationSeconds || 0).toString() },
-    { key: 'details', label: '詳情', enabled: true, value: (l) => {
-        let det = [];
-        if (l.details.feedingType) det.push(l.details.feedingType === 'nursing' ? '親餵' : (l.details.feedingType === 'bottle' ? '瓶餵' : l.details.feedingType));
-        if (l.details.side) det.push(l.details.side === 'left' ? '左' : (l.details.side === 'right' ? '右' : (l.details.side === 'both' ? '雙邊' : l.details.side)));
-        if (l.details.amountMl) det.push(`${l.details.amountMl}ml`);
-        if (l.details.diaperState) det.push(l.details.diaperState === 'wet' ? '濕' : (l.details.diaperState === 'dirty' ? '髒' : (l.details.diaperState === 'mixed' ? '混合' : l.details.diaperState)));
-        if (l.details.urineMl) det.push(`尿量 ${l.details.urineMl}ml`);
-        return det.join('; ');
-    }},
-    { key: 'notes', label: '備註', enabled: true, value: (l) => l.details.notes || '' }
-  ];
+export const defaultExportColumns: ExportColumn[] = [
+  { key: 'id', label: 'ID', enabled: true, value: (l) => l.id },
+  { key: 'type', label: '類型', enabled: true, value: (l) => ACTIVITY_LABELS[l.type] || l.type },
+  { key: 'start', label: '開始時間', enabled: true, value: (l) => format(new Date(l.startTime), 'yyyy-MM-dd HH:mm:ss') },
+  { key: 'end', label: '結束時間', enabled: true, value: (l) => l.endTime ? format(new Date(l.endTime), 'yyyy-MM-dd HH:mm:ss') : '' },
+  { key: 'duration', label: '持續時間 (秒)', enabled: true, value: (l) => (l.durationSeconds || 0).toString() },
+  { key: 'details', label: '詳情', enabled: true, value: (l) => {
+      const det: string[] = [];
+      if (l.details.feedingType) det.push(l.details.feedingType === 'nursing' ? '親餵' : (l.details.feedingType === 'bottle' ? '瓶餵' : l.details.feedingType));
+      if (l.details.side) det.push(l.details.side === 'left' ? '左' : (l.details.side === 'right' ? '右' : (l.details.side === 'both' ? '雙邊' : l.details.side)));
+      if (l.details.amountMl) det.push(`${l.details.amountMl}ml`);
+      if (l.details.diaperState) det.push(l.details.diaperState === 'wet' ? '濕' : (l.details.diaperState === 'dirty' ? '髒' : (l.details.diaperState === 'mixed' ? '混合' : l.details.diaperState)));
+      if (l.details.urineMl) det.push(`尿量 ${l.details.urineMl}ml`);
+      if (l.details.foods?.length) det.push(l.details.foods.join('、'));
+      if (l.details.reaction) det.push(`反應：${l.details.reaction}`);
+      return det.join('; ');
+  }},
+  { key: 'notes', label: '備註', enabled: true, value: (l) => l.details.notes || '' }
+];
 
-  const colsToUse = columns || defCols;
-  const activeCols = colsToUse.filter(c => c.enabled);
+export const exportToCSV = (logs: LogEntry[], columns: ExportColumn[] = defaultExportColumns) => {
+  const activeCols = columns.filter(c => c.enabled);
 
   const escapeCsvValue = (value: string) => {
     if (!/[",\n\r]/.test(value)) return value;
@@ -271,6 +313,35 @@ export const getAgeInMonths = (birthDate: number, targetDate: number = Date.now(
     const diff = targetDate - birthDate;
     const days = diff / (1000 * 60 * 60 * 24);
     return days / 30.437; // Average days per month
+};
+
+// "10個月2日", or "1歲2個月" from the first birthday.
+export const formatAge = (birthDate: number, now: number = Date.now()): string => {
+  if (!Number.isFinite(birthDate) || birthDate > now) return '';
+  const { years = 0, months = 0, days = 0 } = intervalToDuration({ start: birthDate, end: now });
+  if (years > 0) return `${years}歲${months ? `${months}個月` : ''}`;
+  if (months > 0) return `${months}個月${days ? `${days}日` : ''}`;
+  return `${days}日`;
+};
+
+export const getCompletedMonths = (birthDate: number, now: number = Date.now()): number => {
+  if (!Number.isFinite(birthDate) || birthDate > now) return 0;
+  const { years = 0, months = 0 } = intervalToDuration({ start: birthDate, end: now });
+  return years * 12 + months;
+};
+
+interface LmsPoint { month: number; L?: number; M?: number; S?: number }
+
+// WHO reference between two monthly points. Using the nearest month gave a
+// percentile for the wrong age by up to two weeks.
+export const interpolateLms = (points: LmsPoint[], age: number): { L: number; M: number; S: number } | null => {
+  const usable = points.filter(p => p.L !== undefined && p.M !== undefined && p.S !== undefined) as Required<LmsPoint>[];
+  if (!usable.length || age < usable[0].month || age > usable[usable.length - 1].month) return null;
+  const upper = usable.find(p => p.month >= age)!;
+  const lower = [...usable].reverse().find(p => p.month <= age)!;
+  const t = upper.month === lower.month ? 0 : (age - lower.month) / (upper.month - lower.month);
+  const mix = (a: number, b: number) => a + (b - a) * t;
+  return { L: mix(lower.L, upper.L), M: mix(lower.M, upper.M), S: mix(lower.S, upper.S) };
 };
 
 export const getGrowthViewMaxAge = (maxUserAge: number): 6 | 12 | 24 | 36 | 60 => {

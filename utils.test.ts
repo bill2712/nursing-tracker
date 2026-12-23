@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { getFoodIntakeTotals, getGrowthViewMaxAge, getTrackerSummary, getFinishedTimerTimes, getTodayFoodIntakeTotals, getTodayVolumeTotals, getWhoDatasetKey, normalizeMl, parseMlInput, withoutUndefined, getDefaultEntryTimes } from './utils';
+import {
+  getFoodIntakeTotals, getGrowthViewMaxAge, getTrackerSummary, getFinishedTimerTimes, getTodayFoodIntakeTotals, getTodayVolumeTotals, getWhoDatasetKey, normalizeMl, parseMlInput, withoutUndefined, getDefaultEntryTimes, normalizeLog, mergeFoods, getQuickAmounts, formatAge, getCompletedMonths, interpolateLms
+} from './utils';
 import type { LogEntry } from './types';
 
 describe('normalizeMl', () => {
@@ -160,5 +162,40 @@ describe('getDefaultEntryTimes', () => {
 
   it('keeps point events at a single time', () => {
     expect(getDefaultEntryTimes('diaper', end)).toEqual({ startTime: end, endTime: end });
+  });
+});
+
+describe('10-month update helpers', () => {
+  it('cleans or drops stored logs that would crash a page', () => {
+    expect(normalizeLog('a', { type: 'feeding', startTime: 5 })).toEqual({ id: 'a', type: 'feeding', startTime: 5, details: {} });
+    expect(normalizeLog('a', { type: 'solids', startTime: 5, endTime: null, details: { foods: 'egg' } })).toEqual({ id: 'a', type: 'solids', startTime: 5, details: {} });
+    expect(normalizeLog('a', { type: 'feeding', startTime: 'x' })).toBeNull();
+    expect(normalizeLog('a', { type: 'other', startTime: 5 })).toBeNull();
+    expect(normalizeLog('a', undefined)).toBeNull();
+  });
+  it('does not let a future entry become the latest feed', () => {
+    const now = new Date('2026-12-22T12:00:00').getTime();
+    const feed = (id: string, startTime: number) => ({ id, type: 'feeding' as const, startTime, details: {} });
+    expect(getTrackerSummary([feed('future', now + 3600000), feed('real', now - 1000)], now).lastActivities.feeding?.id).toBe('real');
+  });
+  it('splits and merges food names', () => {
+    expect(mergeFoods(['粥'], ' 南瓜，粥、蛋, ')).toEqual(['粥', '南瓜', '蛋']);
+  });
+  it('offers the amounts used most', () => {
+    const feed = (amountMl: number, i: number) => ({ id: String(i), type: 'feeding' as const, startTime: i, details: { amountMl } });
+    expect(getQuickAmounts([210, 210, 210, 180, 180, 95].map(feed))).toEqual([170, 180, 200, 210]);
+    expect(getQuickAmounts([])).toEqual([110, 140, 170, 200]);
+  });
+  it('writes ages in months, then years', () => {
+    const birth = new Date('2026-02-20T00:00:00').getTime();
+    expect(formatAge(birth, new Date('2026-12-22T12:00:00').getTime())).toBe('10個月2日');
+    expect(getCompletedMonths(birth, new Date('2026-12-19T12:00:00').getTime())).toBe(9);
+    expect(formatAge(birth, new Date('2027-04-20T12:00:00').getTime())).toBe('1歲2個月');
+  });
+  it('interpolates WHO values between months', () => {
+    const points = [{ month: 8, L: 0, M: 8, S: 0.1 }, { month: 9, L: 1, M: 9, S: 0.2 }];
+    expect(interpolateLms(points, 8.5)).toEqual({ L: 0.5, M: 8.5, S: expect.closeTo(0.15) });
+    expect(interpolateLms(points, 8)).toEqual({ L: 0, M: 8, S: 0.1 });
+    expect(interpolateLms(points, 9.1)).toBeNull();
   });
 });
